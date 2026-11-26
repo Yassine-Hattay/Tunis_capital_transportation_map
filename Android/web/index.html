@@ -1955,6 +1955,23 @@
       font-size: 14px;
     }
 
+    .sort-segment {
+      min-width: 0;
+      text-align: center;
+      line-height: 1.2;
+    }
+
+    /* "Less time": visible but not available yet */
+    .sort-segment.is-disabled,
+    .sort-segment.is-disabled:hover,
+    .sort-segment.is-disabled:active {
+      opacity: 0.4;
+      cursor: not-allowed;
+      background: transparent;
+      color: var(--c-muted);
+      box-shadow: none;
+    }
+
     /* ── Mode Icon Images ────────────────────────────────────────────── */
     .mode-icon-img {
       display: inline-block;
@@ -3221,6 +3238,10 @@
       <button class="sort-segment" data-value="least_walking" type="button">
         <span data-menu-label="sort_least_walk">أقل مشي</span>
       </button>
+      <!-- not available yet (no timetable data): shown greyed out, cannot be selected -->
+      <button class="sort-segment is-disabled" data-value="least_time" type="button" aria-disabled="true" tabindex="-1">
+        <span data-menu-label="sort_least_time">أقل وقت</span>
+      </button>
     </div>
     <div id="trip-mode-filters" role="group" aria-labelledby="trip-mode-heading">
       <span id="trip-mode-heading" class="trip-mode-heading">وسائل النقل:</span>
@@ -3596,6 +3617,7 @@
         device_no_gps: '❌ Votre appareil ne prend pas en charge la géolocalisation.',
         sort_least_walk: '🚶 Moins de marche',
         sort_least_transfers: '🔄 Moins de correspondances',
+        sort_least_time: '⏱️ Moins de temps',
         transport_modes: 'Modes de transport',
         no_selected_mode_route: 'Aucun itinéraire avec les modes sélectionnés. Activez un autre mode et réessayez.',
         your_location: 'votre position',
@@ -3741,6 +3763,7 @@
         device_no_gps: '❌ جهازك لا يدعم تحديد الموقع.',
         sort_least_walk: '🚶 أقل مشي',
         sort_least_transfers: '🔄 أقل تحويلات',
+        sort_least_time: '⏱️ أقل وقت',
         transport_modes: 'وسائل النقل',
         no_selected_mode_route: 'لا يوجد مسار بالوسائل المحددة. فعّل وسيلة نقل أخرى وحاول مجددًا.',
         your_location: 'موقعك',
@@ -3856,6 +3879,7 @@
         device_no_gps: '❌ Geolocation is not supported by this device.',
         sort_least_walk: '🚶 Least walking',
         sort_least_transfers: '🔄 Fewest transfers',
+        sort_least_time: '⏱️ Less time',
         transport_modes: 'Transport modes',
         no_selected_mode_route: 'No route found with the selected modes. Enable another mode and try again.',
         your_location: 'your location',
@@ -4125,8 +4149,69 @@
     function mapNameExpression(lang = LANG) {
       const fields = lang === 'ar'
         ? ['name:ar', 'name_ar', 'name:nonlatin', 'name', 'name:en', 'name_en', 'name:latin', 'name_int', 'name:fr', 'name_fr']
-        : ['name_en', 'name:en', 'name_fr', 'name:fr', 'name:latin', 'name_int', 'name', 'name_ar', 'name:ar', 'name:nonlatin'];
+        : lang === 'fr'
+          ? ['name_fr', 'name:fr', 'name:latin', 'name_en', 'name:en', 'name_int', 'name', 'name_ar', 'name:ar', 'name:nonlatin']
+          : ['name_en', 'name:en', 'name_fr', 'name:fr', 'name:latin', 'name_int', 'name', 'name_ar', 'name:ar', 'name:nonlatin'];
       return ['coalesce', ...fields.map(field => ['get', field])];
+    }
+
+    // ── Map labels from places.json (ar / fr / en) ─────────────────────────────────────────────
+    // The vector tiles only know the names OpenStreetMap has. places.json carries the generated Arabic / French /
+    // English names, so its places get their own label layer on top of the tiles. It is placed BEFORE the tile
+    // labels in the collision order, so where both exist the places.json label wins and the tile label is
+    // hidden; places that are not in places.json keep their tile label.
+    const PLACE_LABEL_SKIP_CATS = new Set(['stop_position', 'platform']);      // transit stops have their own layers
+    const PLACE_LABEL_MIN_ZOOM = 14;
+    // If you ever see a place labelled twice (tile name + places.json name), set this to true: the tile POI texts are
+    // then hidden completely and only places.json labels are shown for POIs.
+    const HIDE_TILE_POI_LABELS = false;
+    function placeNameFor(p, lang) {
+      const t = v => (typeof v === 'string' ? v.trim() : '');
+      if (lang === 'ar') return t(p.ar) || t(p.na) || t(p.n) || t(p.nl);
+      if (lang === 'fr') return t(p.fr) || t(p.nl) || t(p.n) || t(p.na);
+      return t(p.en) || t(p.nl) || t(p.n) || t(p.na);
+    }
+    function placeLabelExpression(lang = LANG) {
+      const order = lang === 'ar' ? ['ar', 'fr', 'en'] : lang === 'fr' ? ['fr', 'en', 'ar'] : ['en', 'fr', 'ar'];
+      return ['coalesce', ...order.map(k => ['get', k])];
+    }
+    function buildPlaceLabelData() {
+      const features = [];
+      for (const p of _offlinePlaces) {
+        if (PLACE_LABEL_SKIP_CATS.has(p.c) || !Number.isFinite(p.la) || !Number.isFinite(p.lo)) continue;
+        const ar = placeNameFor(p, 'ar'), fr = placeNameFor(p, 'fr'), en = placeNameFor(p, 'en');
+        if (!/[A-Za-z\u00C0-\u024F\u0600-\u06FF]/.test(ar + fr + en)) continue;      // skip pure numbers / symbols
+        const props = {};
+        if (ar) props.ar = ar;
+        if (fr) props.fr = fr;
+        if (en) props.en = en;
+        features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lo, p.la] }, properties: props });
+      }
+      return { type: 'FeatureCollection', features };
+    }
+    let _placeLabelsReady = false;
+    function ensurePlaceLabelLayer() {
+      if (!map || !poiMapReady || !_offlinePlaces.length || !map.getLayer('pois')) return;     // needs both the map and places.json
+      try {
+        if (!map.getSource('places-labels')) map.addSource('places-labels', { type: 'geojson', data: buildPlaceLabelData(), maxzoom: 16 });
+        if (!map.getLayer('places-labels')) {
+          const paint = prop => { try { return map.getPaintProperty('pois', prop); } catch (e) { return undefined; } };
+          map.addLayer({
+            id: 'places-labels', type: 'symbol', source: 'places-labels', minzoom: PLACE_LABEL_MIN_ZOOM,
+            layout: {
+              'text-field': placeLabelExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11,
+              'text-anchor': 'top', 'text-offset': [0, 0.6], 'text-padding': 2, 'text-max-width': 8
+            },
+            paint: {
+              'text-color': paint('text-color') || '#334155',
+              'text-halo-color': paint('text-halo-color') || '#ffffff',
+              'text-halo-width': paint('text-halo-width') || 1
+            }
+          });
+        }
+        _placeLabelsReady = true;
+        if (HIDE_TILE_POI_LABELS) applyMapLabelLanguage(LANG);
+      } catch (e) { dbg('⚠️ place labels: ' + e.message); }
     }
 
     function applyMapLabelLanguage(lang = LANG) {
@@ -4137,8 +4222,10 @@
       }
       const textField = mapNameExpression(lang);
       ['sites-generic-label', 'public-transport', 'pois', 'place-labels', 'street-labels'].forEach(id => {
-        if (map.getLayer(id)) map.setLayoutProperty(id, 'text-field', textField);
+        const hide = HIDE_TILE_POI_LABELS && _placeLabelsReady && ['sites-generic-label', 'pois'].includes(id);
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'text-field', hide ? '' : textField);
       });
+      if (map.getLayer('places-labels')) map.setLayoutProperty('places-labels', 'text-field', placeLabelExpression(lang));
     }
 
     // ── STYLE BUILDER (FULL ORIGINAL THEME RE-INTEGRATED) ─────────────────────
@@ -4420,6 +4507,7 @@
           poiMapReady = true;
           map.resize();
           schedulePOIMarkerRefresh(80);
+          ensurePlaceLabelLayer();                      // places.json may have finished loading before the map did
           initTransitPlanner();
           dbg(`🔍 Initial Zoom: ${map.getZoom().toFixed(2)}`);
 
@@ -5748,6 +5836,7 @@
         _offlinePlaces = await r.json();
         dbg(`🔍 Loaded ${_offlinePlaces.length} places`);
         schedulePOIMarkerRefresh(80);
+        ensurePlaceLabelLayer();                        // map may already be loaded (otherwise map 'load' does it)
         // build the search index (incl. sound-alike forms) in small background chunks so the first search is instant
         (function warmSearchIndex(i = 0) {
           const end = Math.min(_offlinePlaces.length, i + 1500);
@@ -6857,16 +6946,20 @@
         return {
           nameAr: p[key + '_ar'] || p.name_ar || p.title_ar || (hasAr(raw) ? raw : null),
           nameEn: p[key + '_en'] || (raw && !hasAr(raw) ? raw : null),
+          nameFr: p[key + '_fr'] || p.name_fr || p.title_fr || (raw && !hasAr(raw) ? raw : null),   // original Latin spelling is French in this data
           latin: raw && !hasAr(raw) ? raw : null            // original Latin spelling → used for the dictionary fallback
         };
       }
+      // Arabic UI → Arabic name. French UI → French / Latin name. English UI → English name (Arabic is only the last resort).
       function bname(o) {
-        if (typeof LANG !== 'undefined' && LANG === 'en') return o.nameEn || o.nameAr || o.latin || '?';
-        return o.nameAr || toArabicName(o.latin || o.nameEn) || '?';
+        const L = (typeof LANG !== 'undefined' && LANG) || 'ar';
+        if (L === 'fr') return o.nameFr || o.latin || o.nameEn || o.nameAr || '?';
+        if (L === 'en') return o.nameEn || o.latin || o.nameFr || o.nameAr || '?';
+        return o.nameAr || toArabicName(o.latin || o.nameFr || o.nameEn) || '?';
       }
       function withName(obj, n) {
-        obj.nameAr = n.nameAr; obj.nameEn = n.nameEn; obj.latin = n.latin;
-        Object.defineProperty(obj, 'name', { get() { return bname(this); }, set(v) { if (hasAr(v)) this.nameAr = v; else this.nameEn = v; }, enumerable: true, configurable: true });
+        obj.nameAr = n.nameAr; obj.nameEn = n.nameEn; obj.nameFr = n.nameFr; obj.latin = n.latin;
+        Object.defineProperty(obj, 'name', { get() { return bname(this); }, set(v) { if (hasAr(v)) this.nameAr = v; else { this.nameEn = v; this.nameFr = v; } }, enumerable: true, configurable: true });
         return obj;
       }
 
@@ -7041,6 +7134,8 @@
                     const fallbackEn = `${m.base} - Station #${props.station_id || '?'}`;
                     return {
                       nameEn: names.nameEn || props.name_fr || fallbackEn,
+                      nameFr: names.nameFr || props.name_fr || fallbackEn,
+                      latin: names.latin,
                       nameAr: names.nameAr || fallbackEn,
                       lon: f.geometry.coordinates[0],
                       lat: f.geometry.coordinates[1],
@@ -7094,6 +7189,8 @@
 
                     return {
                       nameEn: names.nameEn || fallback,
+                      nameFr: names.nameFr || fallback,
+                      latin: names.latin,
                       nameAr: names.nameAr || fallback,
                       lon: f.geometry.coordinates[0],
                       lat: f.geometry.coordinates[1],
@@ -8806,8 +8903,34 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         map.addLayer({ id: 'trip-walk', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'walk'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#374151', 'line-width': 4, 'line-dasharray': [0.1, 2] } });
         map.addLayer({ id: 'trip-transit-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'transit'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 9 } });
         map.addLayer({ id: 'trip-transit', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'transit'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5.5 } });
-        // Directional arrows along transit routes
-        // ADD THIS UPDATED BLOCK:
+        // Arrow icons (white triangle with a coloured edge). Drawn as images, not as text glyphs: a glyph with a text halo
+        // shows a rectangular box. Transit icons are created on demand, one per line colour ('trip-arrow-#rrggbb').
+        const drawTripArrow = (edge) => {
+          const px = 2, size = 18 * px;
+          const cv = document.createElement('canvas');
+          cv.width = cv.height = size;
+          const g = cv.getContext('2d');
+          g.beginPath();
+          g.moveTo(size * 0.22, size * 0.14);
+          g.lineTo(size * 0.84, size * 0.5);
+          g.lineTo(size * 0.22, size * 0.86);
+          g.closePath();
+          g.lineJoin = 'round';
+          g.lineWidth = 2.6 * px / 2 + 1;
+          g.strokeStyle = edge;
+          g.stroke();
+          g.fillStyle = '#ffffff';
+          g.fill();
+          return { data: g.getImageData(0, 0, size, size), pixelRatio: px };
+        };
+        if (!map._tripArrowHandler) {
+          map._tripArrowHandler = true;
+          map.on('styleimagemissing', (e) => {
+            if (!e.id.startsWith('trip-arrow-') || map.hasImage(e.id)) return;
+            const img = drawTripArrow(e.id.slice('trip-arrow-'.length) || '#374151');
+            map.addImage(e.id, img.data, { pixelRatio: img.pixelRatio });
+          });
+        }
         map.addLayer({
           id: 'trip-transit-arrows',
           type: 'symbol',
@@ -8815,20 +8938,32 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
           filter: ['==', ['get', 'kind'], 'transit'],
           layout: {
             'symbol-placement': 'line',
-            'text-field': '▶',
-            'text-size': 12,
-            'text-font': ['Noto Sans Bold'],
-            'text-offset': [0, 0],
-            'text-allow-overlap': true,
-            'text-ignore-placement': true,
-            'text-keep-upright': false,
-            'symbol-spacing': 100
-          },
-          paint: {
-            'text-color': '#ffffff',
-            'text-halo-color': ['get', 'color'],
-            'text-halo-width': 3,
-            'text-opacity': 0.95
+            'symbol-spacing': 100,
+            'icon-image': ['concat', 'trip-arrow-', ['get', 'color']],
+            'icon-size': 0.95,
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true
+          }
+        });
+        // Directional arrows along the walking parts too (same icon, grey edge, a bit bigger).
+        if (!map.hasImage('trip-walk-arrow-icon')) {
+          const img = drawTripArrow('#374151');
+          map.addImage('trip-walk-arrow-icon', img.data, { pixelRatio: img.pixelRatio });
+        }
+        map.addLayer({
+          id: 'trip-walk-arrows',
+          type: 'symbol',
+          source: 'trip',
+          filter: ['==', ['get', 'kind'], 'walk'],
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': 80,
+            'icon-image': 'trip-walk-arrow-icon',
+            'icon-size': 1.15,
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true
           }
         });
         map.addLayer({ id: 'trip-pts-circle', type: 'circle', source: 'trip-pts', paint: { 'circle-radius': 6.5, 'circle-color': '#ffffff', 'circle-stroke-width': 3, 'circle-stroke-color': ['get', 'color'] } });
@@ -9095,8 +9230,10 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
           // Update label based on current language
           if (val === 'least_transfers') labelSpan.textContent = t('sort_least_transfers');
           if (val === 'least_walking') labelSpan.textContent = t('sort_least_walk');
+          if (val === 'least_time') labelSpan.textContent = t('sort_least_time');
 
           btn.onclick = () => {
+            if (btn.classList.contains('is-disabled')) return;          // "Less time" is not available yet
             // Update UI
             document.querySelectorAll('.sort-segment').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
