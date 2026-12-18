@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self' https: file: data: gap: https://ssl.gstatic.com; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; worker-src 'self' blob:; img-src 'self' data: blob: file: https:; connect-src 'self' https://localhost https://localhost:* http://localhost http://localhost:* https://*; font-src 'self' data: https:;">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f1117" />
   <title>Atlas — Offline Maps</title>
   <link rel="manifest" href="manifest.json" />
@@ -22,20 +22,42 @@
       --c-text: #333333;
       --c-muted: #6b7280;
       --c-warn: #fbbf24;
-      --r: 14px;
+      --r: 0.875rem;
+      --ui-edge: clamp(0.5rem, 2.5vw, 1rem);
+      --ui-gap: clamp(0.375rem, 1.7vw, 0.625rem);
+      --search-height: clamp(2.75rem, 12vw, 3.125rem);
+      --poi-strip-height: clamp(2rem, 9vw, 2.375rem);
+      --app-top: max(env(safe-area-inset-top, 0px), var(--ui-edge));
+      --ui-scale: 1;
+      --text-scale: 1;
+      --ui-base-font: clamp(14px, calc(13px + 0.5vw), 18px);
+      font-size: clamp(11px, calc(var(--ui-base-font) * var(--ui-scale)), 22px);
       font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+    }
+
+    :root.dark-mode {
+      --c-bg: #111820;
+      --c-surface: #202a35;
+      --c-border: rgba(226, 232, 240, .16);
+      --c-accent: #22c55e;
+      --c-accent2: #6366f1;
+      --c-text: #edf2f7;
+      --c-muted: #aab6c4;
     }
 
     html,
     body {
       width: 100%;
       height: 100%;
+      min-height: 100dvh;
       overflow: hidden;
       margin: 0;
       padding: 0;
       background: var(--c-bg);
       color: var(--c-text);
     }
+
+    body { font-size: calc(1rem * var(--text-scale)); }
 
     /* No blue tap flash and no text-selection tint on buttons, panels or anything else you press */
     *,
@@ -67,20 +89,20 @@
 
     #topbar {
       position: absolute;
-      top: 14px;
-      left: 12px;
-      right: 12px;
+      top: var(--app-top);
+      left: max(env(safe-area-inset-left, 0px), var(--ui-edge));
+      right: max(env(safe-area-inset-right, 0px), var(--ui-edge));
       z-index: 1000;
       pointer-events: auto;
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: var(--ui-gap);
       align-items: flex-start;
     }
 
     #search-wrap {
       flex: 1;
-      min-width: 140px;
+      min-width: clamp(8rem, 40vw, 16rem);
       /* Crucial: allows the search bar to shrink on narrow screens, but not below a usable width */
       position: relative;
     }
@@ -89,12 +111,12 @@
       display: flex;
       align-items: center;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       border-radius: var(--r);
-      padding: 0 14px;
-      height: 48px;
-      gap: 10px;
-      box-shadow: 0 4px 24px rgba(0, 0, 0, .1);
+      padding: 0 clamp(0.625rem, 3vw, 0.875rem);
+      height: var(--search-height);
+      gap: clamp(0.375rem, 2.5vw, 0.625rem);
+      box-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, .1);
     }
 
     #search-input {
@@ -104,7 +126,7 @@
       border: none;
       outline: none;
       color: var(--c-text);
-      font-size: 15px;
+      font-size: calc(0.9375rem * var(--text-scale));
       direction: rtl;
       text-align: right;
     }
@@ -123,9 +145,9 @@
     #search-clear {
       cursor: pointer;
       display: none;
-      padding: 4px;
+      padding: 0.25rem;
       opacity: 0.6;
-      font-size: 16px;
+      font-size: calc(1rem * var(--text-scale));
     }
 
     #search-clear.visible {
@@ -135,26 +157,26 @@
     #search-results,
     #origin-results {
       position: absolute;
-      top: calc(100% + 6px);
+      top: calc(100% + 0.375rem);
       left: 0;
       right: 0;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       border-radius: var(--r);
       overflow-x: hidden;
       overflow-y: auto;
       /* the list scrolls */
-      max-height: min(62vh, calc(100vh - 150px));
+      max-height: min(62vh, calc(100vh - 9.375rem));
       -webkit-overflow-scrolling: touch;
       overscroll-behavior: contain;
       touch-action: pan-y;
       display: none;
       z-index: 200;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, .15);
+      box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, .15);
     }
 
     #search-results {
-      top: calc(100% + 56px);
+      top: calc(100% + var(--ui-gap) + var(--poi-strip-height) + 0.75rem);
     }
 
     #search-results.open,
@@ -164,14 +186,14 @@
 
     #poi-category-strip {
       position: absolute;
-      top: 56px;
+      top: calc(var(--search-height) + var(--ui-gap));
       left: 0;
       right: 0;
       z-index: 110;
       display: flex;
       align-items: center;
-      gap: 4px;
-      height: 36px;
+      gap: 0.25rem;
+      height: var(--poi-strip-height);
       direction: ltr;
       box-sizing: border-box;
     }
@@ -182,10 +204,10 @@
       align-items: center;
       flex: 1 1 auto;
       min-width: 0;
-      height: 36px;
-      gap: 6px;
+      height: var(--poi-strip-height);
+      gap: 0.375rem;
       margin: 0;
-      padding: 0 1px 4px;
+      padding: 0 0.0625rem 0.25rem;
       overflow-x: auto;
       overscroll-behavior-x: contain;
       scrollbar-width: none;
@@ -201,22 +223,22 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      flex: 0 0 30px;
-      width: 30px;
-      height: 32px;
+      flex: 0 0 1.875rem;
+      width: 1.875rem;
+      height: 2rem;
       padding: 0;
-      border: 1px solid var(--c-border);
-      border-radius: 999px;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 62.4375rem;
       background: var(--c-surface);
       color: var(--c-text);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+      box-shadow: 0 0.125rem 0.5rem rgba(0, 0, 0, .12);
       cursor: pointer;
       touch-action: manipulation;
     }
 
     .poi-scroll-arrow svg {
-      width: 16px;
-      height: 16px;
+      width: 1rem;
+      height: 1rem;
     }
 
     .poi-scroll-arrow:disabled {
@@ -229,17 +251,17 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: 0.3125rem;
       flex: none;
-      min-height: 32px;
-      padding: 5px 9px;
-      border: 1px solid var(--c-border);
-      border-radius: 999px;
+      min-height: 2rem;
+      padding: 0.3125rem 0.5625rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 62.4375rem;
       background: var(--c-surface);
       color: var(--c-text);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+      box-shadow: 0 0.125rem 0.5rem rgba(0, 0, 0, .08);
       font: inherit;
-      font-size: 11px;
+      font-size: calc(0.6875rem * var(--text-scale));
       white-space: nowrap;
       cursor: pointer;
     }
@@ -251,7 +273,7 @@
     }
 
     .poi-category-tab .poi-tab-icon {
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       line-height: 1;
     }
 
@@ -259,14 +281,14 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 28px;
-      height: 28px;
-      border: 2px solid #fff;
+      width: 1.75rem;
+      height: 1.75rem;
+      border: 0.125rem solid #fff;
       border-radius: 50%;
       color: #fff;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       line-height: 1;
-      box-shadow: 0 2px 7px rgba(0, 0, 0, .35);
+      box-shadow: 0 0.125rem 0.4375rem rgba(0, 0, 0, .35);
       cursor: pointer;
       user-select: none;
       -webkit-tap-highlight-color: transparent;
@@ -275,27 +297,27 @@
     .search-result-item {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px 16px;
+      gap: 0.75rem;
+      padding: 0.75rem 1rem;
       cursor: pointer;
-      border-bottom: 1px solid var(--c-border);
+      border-bottom: 0.0625rem solid var(--c-border);
       transition: background .12s;
     }
 
     .sri-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
+      width: 2rem;
+      height: 2rem;
+      border-radius: 0.5rem;
       background: rgba(129, 140, 248, .12);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 15px;
+      font-size: calc(0.9375rem * var(--text-scale));
       flex-shrink: 0;
     }
 
     .sri-name {
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       font-weight: 500;
       color: var(--c-text);
     }
@@ -305,11 +327,11 @@
       top: 0;
       z-index: 2;
       display: flex;
-      gap: 6px;
-      padding: 8px 10px;
+      gap: 0.375rem;
+      padding: 0.5rem 0.625rem;
       overflow-x: auto;
       background: var(--c-surface);
-      border-bottom: 1px solid var(--c-border);
+      border-bottom: 0.0625rem solid var(--c-border);
       -webkit-overflow-scrolling: touch;
       touch-action: pan-x;
       scrollbar-width: none;
@@ -321,10 +343,10 @@
 
     .sr-chip {
       flex: none;
-      font-size: 12px;
-      padding: 5px 11px;
-      border-radius: 999px;
-      border: 1.5px solid var(--c-border);
+      font-size: calc(0.75rem * var(--text-scale));
+      padding: 0.3125rem 0.6875rem;
+      border-radius: 62.4375rem;
+      border: 0.09375rem solid var(--c-border);
       color: var(--c-text);
       background: var(--c-bg);
       cursor: pointer;
@@ -333,7 +355,7 @@
 
     .sr-chip small {
       color: var(--c-muted);
-      font-size: 10px;
+      font-size: calc(0.625rem * var(--text-scale));
     }
 
     .sr-chip.active {
@@ -347,12 +369,12 @@
     }
 
     .sr-head {
-      padding: 8px 16px;
-      font-size: 12px;
+      padding: 0.5rem 1rem;
+      font-size: calc(0.75rem * var(--text-scale));
       font-weight: 600;
       color: var(--c-accent2);
       background: rgba(129, 140, 248, .08);
-      border-bottom: 1px solid var(--c-border);
+      border-bottom: 0.0625rem solid var(--c-border);
     }
 
     /* The "𖦏" symbol (U+1698F) lives in a rare Unicode block that most phones have no font for.
@@ -371,26 +393,26 @@
     }
 
     #origin-here {
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
     }
 
     /* ── starting-point bar (appears under the search bar after you pick a destination) ── */
     #origin-bar {
       display: none;
       position: absolute;
-      top: 96px;
+      top: calc(var(--search-height) + var(--ui-gap) + var(--poi-strip-height) + var(--ui-gap));
       left: 0;
       right: 0;
       align-items: center;
       gap: 0;
-      height: 44px;
-      padding: 0 6px;
+      height: 2.75rem;
+      padding: 0 0.375rem;
       box-sizing: border-box;
       direction: rtl;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       border-radius: var(--r);
-      box-shadow: 0 4px 24px rgba(0, 0, 0, .1);
+      box-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, .1);
     }
 
     /* Keep the field/button positions fixed, but match each language inside them. */
@@ -409,9 +431,9 @@
       min-width: 0;
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 0.5rem;
       height: 100%;
-      padding: 0 8px;
+      padding: 0 0.5rem;
       background: transparent;
       border: 0;
       border-radius: 0;
@@ -420,7 +442,7 @@
 
     #origin-box .ob-dot {
       color: #16a34a;
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
     }
 
     #origin-input {
@@ -430,7 +452,7 @@
       border: none;
       outline: none;
       color: var(--c-text);
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       direction: rtl;
       text-align: right;
     }
@@ -449,15 +471,15 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      flex: 0 0 32px;
-      width: 32px;
-      height: 32px;
+      flex: 0 0 2rem;
+      width: 2rem;
+      height: 2rem;
       padding: 0;
-      border: 1px solid rgba(239, 68, 68, .2);
-      border-radius: 9px;
+      border: 0.0625rem solid rgba(239, 68, 68, .2);
+      border-radius: 0.5625rem;
       background: rgba(239, 68, 68, .08);
       color: #dc2626;
-      font-size: 23px;
+      font-size: calc(1.4375rem * var(--text-scale));
       line-height: 1;
       opacity: 1;
       cursor: pointer;
@@ -471,13 +493,13 @@
       flex: none;
       align-self: stretch;
       height: auto;
-      padding: 0 12px;
+      padding: 0 0.75rem;
       border: 0;
-      border-right: 1px solid var(--c-border);
+      border-right: 0.0625rem solid var(--c-border);
       border-radius: 0;
       background: transparent;
       color: var(--c-text);
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       cursor: pointer;
       white-space: nowrap;
       box-shadow: none;
@@ -490,33 +512,33 @@
     }
 
     .sr-empty {
-      padding: 16px;
+      padding: 1rem;
       text-align: center;
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       color: var(--c-muted);
     }
 
     .sri-sub {
-      font-size: 11px;
+      font-size: calc(0.6875rem * var(--text-scale));
       color: var(--c-muted);
-      margin-top: 1px;
+      margin-top: 0.0625rem;
     }
 
     .icon-btn {
-      width: 48px;
-      height: 48px;
+      width: 3rem;
+      height: 3rem;
       flex-shrink: 0;
       /* Crucial: prevents buttons from shrinking and clipping */
       border-radius: var(--r);
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       color: var(--c-text);
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       transition: all .15s;
-      box-shadow: 0 4px 24px rgba(0, 0, 0, .1);
+      box-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, .1);
     }
 
     .icon-btn.active {
@@ -524,54 +546,89 @@
       color: #0f1117;
     }
 
+    /* bus boarding / alighting points: icon inside a white circle, edged in the colour of the bus line */
+    .route-stop-map-marker {
+      width: 2.5rem;
+      height: 2.5rem;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--c-surface);
+      border: 0.1875rem solid var(--marker-color, #374151);
+      box-shadow: 0 0.125rem 0.3125rem rgba(0, 0, 0, .35);
+      font-size: calc(1.3125rem * var(--text-scale));
+      line-height: 1;
+      pointer-events: none;
+    }
+
+    .route-stop-map-marker img {
+      width: 1.6875rem;
+      height: 1.6875rem;
+      display: block;
+    }
+
     #map-controls {
       position: fixed;
-      right: 12px;
-      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      right: 0.75rem;
+      bottom: calc(1rem + env(safe-area-inset-bottom, 0));
       z-index: 150;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 0.375rem;
     }
 
     #map-controls .icon-btn {
-      width: 40px;
-      height: 40px;
-      border-radius: 12px;
+      width: 2.5rem;
+      height: 2.5rem;
+      border-radius: 0.75rem;
     }
 
     #map-controls .map-control-btn {
-      font-size: 22px;
+      font-size: calc(1.375rem * var(--text-scale));
       font-weight: 600;
       line-height: 1;
       touch-action: manipulation;
     }
 
     #map-controls #btn-geolocate svg {
-      width: 16px;
-      height: 16px;
+      width: 1rem;
+      height: 1rem;
     }
 
+@keyframes geolocate-search-pulse {
+  50% { opacity: .35; transform: scale(.9); }
+}
+
+#btn-geolocate.searching {
+  animation: geolocate-search-pulse .9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #btn-geolocate.searching { animation: none; outline: 0.1875rem solid var(--c-accent2); }
+}
+
     #map-controls #btn-compass svg {
-      width: 21px;
-      height: 21px;
+      width: 1.3125rem;
+      height: 1.3125rem;
     }
 
     #debug-panel {
       position: absolute;
-      top: 76px;
-      left: 12px;
-      right: 12px;
+      top: 4.75rem;
+      left: 0.75rem;
+      right: 0.75rem;
       background: #0a0f1a;
-      border: 1px solid var(--c-accent2);
-      border-radius: 8px;
-      padding: 12px;
-      font-size: 11px;
+      border: 0.0625rem solid var(--c-accent2);
+      border-radius: 0.5rem;
+      padding: 0.75rem;
+      font-size: calc(0.6875rem * var(--text-scale));
       color: #a0c0ff;
       z-index: 300;
       font-family: monospace;
       display: none;
-      max-height: 200px;
+      max-height: 12.5rem;
       overflow-y: auto;
     }
 
@@ -582,15 +639,15 @@
     #routing-panel {
       display: none;
       position: fixed;
-      bottom: 20px;
-      left: 12px;
-      right: 12px;
+      bottom: 1.25rem;
+      left: 0.75rem;
+      right: 0.75rem;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       border-radius: var(--r);
-      padding: 16px;
+      padding: 1rem;
       z-index: 250;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, .15);
+      box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, .15);
     }
 
     #panel {
@@ -600,11 +657,11 @@
       left: 0;
       right: 0;
       background: var(--c-surface);
-      border-top-left-radius: 20px;
-      border-top-right-radius: 20px;
-      padding: 20px;
+      border-top-left-radius: 1.25rem;
+      border-top-right-radius: 1.25rem;
+      padding: 1.25rem;
       z-index: 400;
-      box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.1);
+      box-shadow: 0 -0.25rem 1.5rem rgba(0, 0, 0, 0.1);
     }
 
     /* ── Allow text selection inside the map tap panel ─────────────────── */
@@ -634,8 +691,8 @@
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 6px;
+      gap: 0.75rem;
+      margin-bottom: 0.375rem;
     }
 
     #panel-title {
@@ -644,16 +701,16 @@
     }
 
     #panel-close {
-      width: 40px;
-      height: 40px;
+      width: 2.5rem;
+      height: 2.5rem;
       display: flex;
       align-items: center;
       justify-content: center;
       background: rgba(239, 68, 68, .08);
-      border: 1px solid rgba(239, 68, 68, .2);
-      border-radius: 10px;
+      border: 0.0625rem solid rgba(239, 68, 68, .2);
+      border-radius: 0.625rem;
       color: #dc2626;
-      font-size: 30px;
+      font-size: calc(1.875rem * var(--text-scale));
       line-height: 1;
       cursor: pointer;
       padding: 0;
@@ -663,30 +720,30 @@
     .route-card {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px;
+      gap: 0.75rem;
+      padding: 0.75rem;
       background: var(--c-bg);
-      border-radius: 10px;
-      margin-bottom: 8px;
+      border-radius: 0.625rem;
+      margin-bottom: 0.5rem;
       cursor: pointer;
-      border: 1px solid var(--c-border);
+      border: 0.0625rem solid var(--c-border);
     }
 
     .map-tap-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 8px;
+      gap: 0.5rem;
     }
 
     .map-tap-action {
-      min-height: 44px;
-      padding: 9px 10px;
-      border: 1px solid var(--c-border);
-      border-radius: 10px;
+      min-height: 2.75rem;
+      padding: 0.5625rem 0.625rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.625rem;
       background: var(--c-bg);
       color: var(--c-text);
       font: inherit;
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       font-weight: 600;
       cursor: pointer;
     }
@@ -699,19 +756,19 @@
     }
 
     .map-tap-save-icon {
-      font-size: 16px;
-      margin-inline-end: 5px;
-      vertical-align: -1px;
+      font-size: calc(1rem * var(--text-scale));
+      margin-inline-end: 0.3125rem;
+      vertical-align: -0.0625rem;
     }
 
     .route-icon {
-      width: 36px;
-      height: 36px;
-      border-radius: 8px;
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: 0.5rem;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 18px;
+      font-size: calc(1.125rem * var(--text-scale));
     }
 
     .route-input {
@@ -720,11 +777,11 @@
       /* Crucial: allows grid items to shrink and prevents cutoff */
       box-sizing: border-box;
       background: var(--c-bg);
-      border: 1px solid var(--c-border);
-      border-radius: 8px;
-      padding: 8px 12px;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.75rem;
       color: var(--c-text);
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       text-align: center;
       transition: all 0.2s;
     }
@@ -732,36 +789,40 @@
     /* Highlight effect when the user taps the field */
     .route-input:focus {
       border-color: var(--c-accent);
-      box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.2);
+      box-shadow: 0 0 0 0.1875rem rgba(74, 222, 128, 0.2);
       outline: none;
-      background: #ffffff;
+      background: var(--c-surface);
     }
 
     /* Toast Notification Styling */
     #toast {
       position: fixed;
-      top: 80px;
-      /* Positioned just below the top bar */
+      top: calc(var(--app-top) + var(--search-height) + var(--ui-gap) + var(--poi-strip-height) + var(--ui-gap));
       left: 50%;
-      transform: translateX(-50%) translateY(-20px);
+      transform: translateX(-50%) translateY(-1.25rem);
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
-      border-radius: 12px;
-      padding: 12px 20px;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, .15);
+      border: 0.09375rem solid var(--c-border);
+      border-radius: 0.75rem;
+      padding: 0.75rem 1.25rem;
+      box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, .15);
       z-index: 500;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       font-weight: 500;
       color: var(--c-text);
       opacity: 0;
       transition: opacity 0.3s, transform 0.3s;
       pointer-events: none;
       /* Allows tapping through the message to the map */
-      max-width: 90%;
+      width: max-content;
+      max-width: min(90vw, 40rem);
       text-align: center;
+    }
+
+    body:has(#origin-bar.open) #toast {
+      top: calc(var(--app-top) + var(--search-height) + var(--ui-gap) + var(--poi-strip-height) + var(--ui-gap) + var(--search-height) + var(--ui-gap));
     }
 
     #toast.show {
@@ -779,24 +840,24 @@
     #Ligne-panel {
       display: none;
       position: fixed;
-      bottom: 20px;
-      left: 12px;
-      right: 12px;
+      bottom: 1.25rem;
+      left: 0.75rem;
+      right: 0.75rem;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       border-radius: var(--r);
-      padding: 16px;
+      padding: 1rem;
       z-index: 250;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, .15);
+      box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, .15);
     }
 
     .bus-route-item,
     .Ligne-route-item {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 8px 0;
-      border-bottom: 1px solid var(--c-border);
+      gap: 0.625rem;
+      padding: 0.5rem 0;
+      border-bottom: 0.0625rem solid var(--c-border);
     }
 
     .bus-route-item:last-child,
@@ -808,14 +869,14 @@
     .Ligne-route-item label {
       flex: 1;
       cursor: pointer;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       font-weight: 500;
     }
 
     .bus-route-item input[type="checkbox"],
     .Ligne-route-item input[type="checkbox"] {
-      width: 18px;
-      height: 18px;
+      width: 1.125rem;
+      height: 1.125rem;
       accent-color: var(--c-accent2);
       cursor: pointer;
     }
@@ -828,18 +889,18 @@
     #coord-picker-panel {
       display: none;
       position: fixed;
-      bottom: 20px;
-      right: 20px;
-      width: 320px;
-      max-height: 400px;
+      bottom: 1.25rem;
+      right: 1.25rem;
+      width: 20rem;
+      max-height: 25rem;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-accent2);
+      border: 0.09375rem solid var(--c-accent2);
       border-radius: var(--r);
-      padding: 12px;
+      padding: 0.75rem;
       z-index: 260;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, .2);
+      box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, .2);
       font-family: monospace;
-      font-size: 11px;
+      font-size: calc(0.6875rem * var(--text-scale));
     }
 
     #coord-picker-panel.open {
@@ -847,30 +908,30 @@
     }
 
     #coord-picker-panel h4 {
-      margin: 0 0 8px 0;
-      font-size: 13px;
+      margin: 0 0 0.5rem 0;
+      font-size: calc(0.8125rem * var(--text-scale));
       color: var(--c-text);
       font-family: inherit;
     }
 
     #coord-list {
-      max-height: 220px;
+      max-height: 13.75rem;
       overflow-y: auto;
       background: var(--c-bg);
-      border-radius: 6px;
-      padding: 6px;
-      margin-bottom: 8px;
+      border-radius: 0.375rem;
+      padding: 0.375rem;
+      margin-bottom: 0.5rem;
       white-space: pre-wrap;
       word-break: break-all;
     }
 
     #coord-picker-panel button {
-      padding: 6px 10px;
+      padding: 0.375rem 0.625rem;
       border: none;
-      border-radius: 6px;
-      font-size: 11px;
+      border-radius: 0.375rem;
+      font-size: calc(0.6875rem * var(--text-scale));
       cursor: pointer;
-      margin-right: 4px;
+      margin-right: 0.25rem;
     }
 
     /* ── DATA COLLECTION MODE: Hide existing UI ─────────────────────────────── */
@@ -889,15 +950,15 @@
       display: none;
       /* Hidden by default */
       position: absolute;
-      top: 14px;
-      left: 12px;
-      right: 12px;
+      top: 0.875rem;
+      left: 0.75rem;
+      right: 0.75rem;
       z-index: 100;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-accent);
+      border: 0.09375rem solid var(--c-accent);
       border-radius: var(--r);
-      padding: 16px;
-      box-shadow: 0 4px 24px rgba(0, 0, 0, .15);
+      padding: 1rem;
+      box-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, .15);
     }
 
     #data-collection-panel.visible {
@@ -907,16 +968,16 @@
     .dc-status {
       display: flex;
       align-items: center;
-      gap: 8px;
-      margin-bottom: 12px;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
       font-weight: 600;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       color: var(--c-text);
     }
 
     .dc-status-dot {
-      width: 12px;
-      height: 12px;
+      width: 0.75rem;
+      height: 0.75rem;
       border-radius: 50%;
       background: #ef4444;
       /* Red = stopped */
@@ -944,10 +1005,10 @@
     /* Green = saved */
     /* ── Pulsating Location Marker ────────────────────────────────────────── */
     .location-marker {
-      width: 20px;
-      height: 20px;
+      width: 1.25rem;
+      height: 1.25rem;
       background: #3b82f6;
-      border: 3px solid white;
+      border: 0.1875rem solid white;
       border-radius: 50%;
       box-shadow: 0 0 0 rgba(59, 130, 246, 0.4);
       animation: pulse-location 2s infinite;
@@ -959,7 +1020,7 @@
       }
 
       70% {
-        box-shadow: 0 0 0 15px rgba(59, 130, 246, 0);
+        box-shadow: 0 0 0 0.9375rem rgba(59, 130, 246, 0);
       }
 
       100% {
@@ -969,16 +1030,16 @@
 
     /* ── Marked Point Markers ─────────────────────────────────────────────── */
     .marked-point-marker {
-      width: 28px;
-      height: 28px;
+      width: 1.75rem;
+      height: 1.75rem;
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       color: white;
-      border: 2px solid white;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+      border: 0.125rem solid white;
+      box-shadow: 0 0.125rem 0.375rem rgba(0, 0, 0, 0.3);
       cursor: pointer;
     }
 
@@ -1044,11 +1105,11 @@
 
     .dc-input {
       width: 100%;
-      padding: 12px;
-      border: 1px solid var(--c-border);
-      border-radius: 8px;
-      margin-bottom: 12px;
-      font-size: 15px;
+      padding: 0.75rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.5rem;
+      margin-bottom: 0.75rem;
+      font-size: calc(0.9375rem * var(--text-scale));
       box-sizing: border-box;
       background: var(--c-bg);
       color: var(--c-text);
@@ -1057,21 +1118,21 @@
     .dc-input:focus {
       outline: none;
       border-color: var(--c-accent);
-      box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.2);
+      box-shadow: 0 0 0 0.1875rem rgba(74, 222, 128, 0.2);
     }
 
     .dc-buttons {
       display: flex;
-      gap: 8px;
+      gap: 0.5rem;
     }
 
     .dc-btn {
       flex: 1;
-      padding: 14px;
+      padding: 0.875rem;
       border: none;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       font-weight: 700;
-      font-size: 15px;
+      font-size: calc(0.9375rem * var(--text-scale));
       cursor: pointer;
       transition: all 0.2s;
     }
@@ -1099,8 +1160,8 @@
     }
 
     .dc-info {
-      margin-top: 12px;
-      font-size: 12px;
+      margin-top: 0.75rem;
+      font-size: calc(0.75rem * var(--text-scale));
       color: var(--c-muted);
       text-align: center;
       font-family: monospace;
@@ -1131,7 +1192,7 @@
       z-index: 1000;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 1.25rem;
     }
 
     #save-modal.open {
@@ -1141,39 +1202,39 @@
     #save-modal-content {
       background: var(--c-surface);
       border-radius: var(--r);
-      padding: 16px;
-      max-width: 500px;
+      padding: 1rem;
+      max-width: 31.25rem;
       width: 100%;
       max-height: 80vh;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 0.625rem;
     }
 
     #save-modal-content h3 {
       margin: 0;
-      font-size: 16px;
+      font-size: calc(1rem * var(--text-scale));
     }
 
     #save-modal-content textarea {
       width: 100%;
-      min-height: 200px;
+      min-height: 12.5rem;
       font-family: monospace;
-      font-size: 11px;
-      padding: 8px;
-      border: 1px solid var(--c-border);
-      border-radius: 6px;
+      font-size: calc(0.6875rem * var(--text-scale));
+      padding: 0.5rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.375rem;
       resize: vertical;
       box-sizing: border-box;
     }
 
     #save-modal-content button {
-      padding: 12px;
+      padding: 0.75rem;
       border: none;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       font-weight: 700;
       cursor: pointer;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
     }
 
     #save-modal-content .btn-copy {
@@ -1186,62 +1247,102 @@
       color: white;
     }
 
+    #customize-modal { display: none; position: fixed; inset: 0; z-index: 1100; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .65); }
+    #customize-modal.open { display: flex; }
+    #customize-content { width: min(28.75rem, 100%); max-height: min(82vh, 45rem); overflow: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.75rem; padding: 1.125rem; border-radius: var(--r); background: var(--c-surface); color: var(--c-text); box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28); }
+    #customize-ui-modal { display: none; position: fixed; inset: 0; z-index: 1100; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .65); }
+    #customize-ui-modal.open { display: flex; }
+    #customize-ui-content { width: min(28.75rem, 100%); max-height: min(82vh, 45rem); overflow: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.75rem; padding: 1.125rem; border-radius: var(--r); background: var(--c-surface); color: var(--c-text); box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28); }
+    #customize-content h3, #customize-content p,
+    #customize-ui-content h3, #customize-ui-content p { margin: 0; }
+    #customize-content p, #customize-ui-content p { color: var(--c-muted); font-size: calc(0.75rem * var(--text-scale)); }
+    .customize-field { display: grid; grid-template-columns: 1fr 6.875rem; align-items: center; gap: 0.625rem; font-size: calc(0.8125rem * var(--text-scale)); }
+    .customize-field-copy { display: block; }
+    .customize-field-copy small { display: block; margin-top: 0.1875rem; color: var(--c-muted); font-size: calc(0.6875rem * var(--text-scale)); line-height: 1.35; }
+    .customize-field input { width: 100%; min-height: 2.375rem; box-sizing: border-box; padding: 0.375rem 0.5rem; border: 0.0625rem solid var(--c-border); border-radius: 0.4375rem; background: var(--c-bg); color: var(--c-text); font: inherit; }
+    .customize-actions { display: flex; gap: 0.5rem; margin-top: 0.25rem; }
+    .customize-actions button { flex: 1; min-height: 2.625rem; border: 0; border-radius: 0.5rem; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    #customize-save { background: var(--c-accent); }
+    #customize-reset { background: #16a34a; color: #fff; }
+    #customize-close { background: #dc2626; color: #fff; }
+    .ui-setting { display: grid; gap: 0.4rem; padding: 0.75rem 0; border-bottom: 0.0625rem solid var(--c-border); }
+    .ui-setting-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+    .ui-setting-head output { color: var(--c-accent2); font-weight: 700; }
+    .ui-setting small { color: var(--c-muted); font-size: calc(0.6875rem * var(--text-scale)); line-height: 1.4; }
+    .ui-setting input[type="range"] { width: 100%; accent-color: var(--c-accent2); }
+    .ui-setting-toggle { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+    .ui-setting-copy { display: block; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+    .ui-setting-toggle input { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; margin: 0.125rem 0 0; accent-color: var(--c-accent2); }
+    #ui-settings-save { background: var(--c-accent2); color: #fff; }
+    #ui-settings-reset { background: #16a34a; color: #fff; }
+    #ui-settings-close { background: #dc2626; color: #fff; }
+
+    html.dark-mode .maplibregl-popup-content { background: var(--c-surface); color: var(--c-text); }
+    html.dark-mode .maplibregl-popup-tip { border-top-color: var(--c-surface); border-bottom-color: var(--c-surface); }
+    html.dark-mode .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--c-surface); }
+    html.dark-mode .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--c-surface); }
+    html.dark-mode .maplibregl-popup-close-button { color: var(--c-text); }
+    html.dark-mode input, html.dark-mode select, html.dark-mode textarea { color-scheme: dark; }
+    html.dark-mode .dc-btn:disabled { background: #374151; color: #9ca3af; }
+    html.dark-mode .chip-start { color: #86efac; }
+    html.dark-mode .chip-end { color: #fca5a5; }
+
     /* ── Interactive Decision Tree UI ──────────────────────────────────────── */
     .tree-container {
-      padding: 10px;
+      padding: 0.625rem;
     }
 
     .tree-node {
-      margin-left: 16px;
-      border-left: 2px solid var(--c-border);
-      padding-left: 12px;
-      margin-bottom: 8px;
+      margin-left: 1rem;
+      border-left: 0.125rem solid var(--c-border);
+      padding-left: 0.75rem;
+      margin-bottom: 0.5rem;
     }
 
     .tree-label {
       background: var(--c-surface);
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--c-border);
-      margin-bottom: 8px;
-      font-size: 13px;
+      padding: 0.5rem 0.625rem;
+      border-radius: 0.375rem;
+      border: 0.0625rem solid var(--c-border);
+      margin-bottom: 0.5rem;
+      font-size: calc(0.8125rem * var(--text-scale));
       color: var(--c-text);
     }
 
     .tree-children {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 0.5rem;
     }
 
     .tree-branch {
       position: relative;
-      padding-left: 16px;
+      padding-left: 1rem;
     }
 
     .tree-branch::before {
       content: '';
       position: absolute;
       left: 0;
-      top: 14px;
-      width: 12px;
-      height: 2px;
+      top: 0.875rem;
+      width: 0.75rem;
+      height: 0.125rem;
       background: var(--c-border);
     }
 
     .tree-choice-btn {
       width: 100%;
       text-align: left;
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
       background: var(--c-bg);
-      border: 1px solid var(--c-border);
-      border-radius: 6px;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.375rem;
       cursor: pointer;
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       transition: all 0.2s;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 0.375rem;
     }
 
     .tree-choice-btn:hover {
@@ -1251,26 +1352,26 @@
     }
 
     .tree-choice-btn.yes {
-      border-left: 3px solid #22c55e;
+      border-left: 0.1875rem solid #22c55e;
     }
 
     .tree-choice-btn.no {
-      border-left: 3px solid #ef4444;
+      border-left: 0.1875rem solid #ef4444;
     }
 
     .tree-children-content {
-      margin-top: 8px;
+      margin-top: 0.5rem;
     }
 
     .tree-leaf {
       background: rgba(74, 222, 128, 0.1);
-      border: 1px solid #22c55e;
+      border: 0.0625rem solid #22c55e;
       color: #15803d;
-      padding: 8px 10px;
-      border-radius: 6px;
-      font-size: 13px;
-      margin-left: 16px;
-      border-left: 3px solid #22c55e;
+      padding: 0.5rem 0.625rem;
+      border-radius: 0.375rem;
+      font-size: calc(0.8125rem * var(--text-scale));
+      margin-left: 1rem;
+      border-left: 0.1875rem solid #22c55e;
     }
 
     .tree-leaf.active {
@@ -1282,48 +1383,48 @@
 
     /* ── Custom Transfer & Home Markers ────────────────────────────────────── */
     .custom-marker-number {
-      width: 26px;
-      height: 26px;
+      width: 1.625rem;
+      height: 1.625rem;
       background: #ef4444;
       color: white;
-      border-radius: 4px;
+      border-radius: 0.25rem;
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: bold;
-      font-size: 18px;
-      border: 2px solid white;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+      font-size: calc(1.125rem * var(--text-scale));
+      border: 0.125rem solid white;
+      box-shadow: 0 0.125rem 0.375rem rgba(0, 0, 0, 0.4);
       cursor: pointer;
     }
 
     .custom-marker-home {
-      width: 30px;
-      height: 30px;
+      width: 1.875rem;
+      height: 1.875rem;
       background: #f59e0b;
       color: white;
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 16px;
-      border: 2px solid white;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+      font-size: calc(1rem * var(--text-scale));
+      border: 0.125rem solid white;
+      box-shadow: 0 0.125rem 0.375rem rgba(0, 0, 0, 0.4);
       cursor: pointer;
     }
 
     .custom-marker-bus {
-      width: 30px;
-      height: 30px;
+      width: 1.875rem;
+      height: 1.875rem;
       background: #2563eb;
       color: white;
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 16px;
-      border: 2px solid white;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+      font-size: calc(1rem * var(--text-scale));
+      border: 0.125rem solid white;
+      box-shadow: 0 0.125rem 0.375rem rgba(0, 0, 0, 0.4);
       cursor: pointer;
     }
 
@@ -1335,7 +1436,6 @@
        unless DEV_UI is on (add ?dev to the URL, or run
        localStorage.setItem('atlas_dev','1') in the webview inspector).        */
     body:not(.dev-ui) #ui-toggle-btn,
-    body:not(.dev-ui) #data-collection-panel,
     body:not(.dev-ui) #save-modal,
     body:not(.dev-ui) #topbar>.icon-btn,
     body:not(.dev-ui) #routing-panel,
@@ -1357,9 +1457,9 @@
       flex-direction: column;
       max-height: 56vh;
       background: var(--c-surface);
-      border-radius: 20px 20px 0 0;
-      box-shadow: 0 -8px 32px rgba(0, 0, 0, .18);
-      padding: 8px 14px calc(12px + env(safe-area-inset-bottom));
+      border-radius: 1.25rem 1.25rem 0 0;
+      box-shadow: 0 -0.5rem 2rem rgba(0, 0, 0, .18);
+      padding: 0.5rem 0.875rem calc(0.75rem + env(safe-area-inset-bottom));
     }
 
     #trip-sheet.open {
@@ -1372,11 +1472,11 @@
     }
 
     #trip-handle {
-      width: 40px;
-      height: 4px;
-      border-radius: 2px;
+      width: 2.5rem;
+      height: 0.25rem;
+      border-radius: 0.125rem;
       background: var(--c-border);
-      margin: 2px auto 8px;
+      margin: 0.125rem auto 0.5rem;
       flex: none;
     }
 
@@ -1384,33 +1484,33 @@
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 8px;
+      gap: 0.5rem;
       flex: none;
     }
 
     #trip-title {
       font-weight: 700;
-      font-size: 16px;
+      font-size: calc(1rem * var(--text-scale));
       line-height: 1.25;
     }
 
     #trip-sub {
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       color: var(--c-muted);
-      margin: 2px 0 8px;
+      margin: 0.125rem 0 0.5rem;
     }
 
     #trip-close {
-      width: 40px;
-      height: 40px;
+      width: 2.5rem;
+      height: 2.5rem;
       display: flex;
       align-items: center;
       justify-content: center;
       background: rgba(239, 68, 68, .08);
-      border: 1px solid rgba(239, 68, 68, .2);
-      border-radius: 10px;
+      border: 0.0625rem solid rgba(239, 68, 68, .2);
+      border-radius: 0.625rem;
       color: #dc2626;
-      font-size: 30px;
+      font-size: calc(1.875rem * var(--text-scale));
       line-height: 1;
       cursor: pointer;
       padding: 0;
@@ -1421,36 +1521,36 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
-      margin: 0 0 8px;
+      gap: 0.375rem;
+      margin: 0 0 0.5rem;
       flex: none;
     }
 
     .trip-mode-heading {
       color: var(--c-muted);
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       font-weight: 600;
-      margin-inline-end: 2px;
+      margin-inline-end: 0.125rem;
     }
 
     .trip-mode-option {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      min-height: 32px;
-      padding: 4px 8px;
-      border: 1px solid var(--c-border);
-      border-radius: 999px;
+      gap: 0.3125rem;
+      min-height: 2rem;
+      padding: 0.25rem 0.5rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 62.4375rem;
       background: var(--c-bg);
       color: var(--c-text);
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       cursor: pointer;
       user-select: none;
     }
 
     .trip-mode-option input {
-      width: 15px;
-      height: 15px;
+      width: 0.9375rem;
+      height: 0.9375rem;
       margin: 0;
       accent-color: var(--c-accent2);
     }
@@ -1462,10 +1562,10 @@
     }
 
     .trip-msg {
-      padding: 18px 4px;
+      padding: 1.125rem 0.25rem;
       text-align: center;
       color: var(--c-muted);
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
     }
 
     #trip-list,
@@ -1483,33 +1583,33 @@
     }
 
     .trip-card {
-      border: 1.5px solid var(--c-border);
-      border-radius: 14px;
-      padding: 10px 12px;
-      margin-bottom: 8px;
+      border: 0.09375rem solid var(--c-border);
+      border-radius: 0.875rem;
+      padding: 0.625rem 0.75rem;
+      margin-bottom: 0.5rem;
       cursor: pointer;
       background: var(--c-bg);
     }
 
     .trip-card.sel {
       border-color: var(--c-accent2);
-      background: #fff;
-      box-shadow: 0 2px 12px rgba(129, 140, 248, .25);
+      background: var(--c-surface);
+      box-shadow: 0 0.125rem 0.75rem rgba(129, 140, 248, .25);
     }
 
     .trip-start-simulation {
       display: block;
       width: 100%;
-      margin-top: 10px;
-      padding: 10px 12px;
+      margin-top: 0.625rem;
+      padding: 0.625rem 0.75rem;
       border: 0;
-      border-radius: 10px;
+      border-radius: 0.625rem;
       background: #2563eb;
       color: #fff;
       font: inherit;
       font-weight: 700;
       cursor: pointer;
-      box-shadow: 0 2px 7px rgba(37, 99, 235, .28);
+      box-shadow: 0 0.125rem 0.4375rem rgba(37, 99, 235, .28);
     }
 
     .trip-start-simulation:active {
@@ -1523,18 +1623,18 @@
     }
 
     .trip-dist {
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
       font-weight: 500;
       color: var(--c-muted);
     }
 
     .trip-time {
-      font-size: 19px;
+      font-size: calc(1.1875rem * var(--text-scale));
       font-weight: 700;
     }
 
     .trip-eta {
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       color: var(--c-muted);
     }
 
@@ -1543,19 +1643,19 @@
       position: relative;
       display: flex;
       align-items: center;
-      margin: 8px 0 6px;
+      margin: 0.5rem 0 0.375rem;
     }
 
     .trip-chips-arrow {
       flex: 0 0 auto;
-      width: 36px;
-      height: 36px;
+      width: 2.25rem;
+      height: 2.25rem;
       padding: 0;
-      border: 2px solid var(--c-accent2, #818cf8);
-      border-radius: 999px;
+      border: 0.125rem solid var(--c-accent2, #818cf8);
+      border-radius: 62.4375rem;
       background: var(--c-surface, #fff);
       color: var(--c-accent2, #818cf8);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+      box-shadow: 0 0.125rem 0.5rem rgba(0, 0, 0, .2);
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -1575,7 +1675,7 @@
       background: var(--c-accent2, #818cf8);
       color: #fff;
       transform: scale(1.1);
-      box-shadow: 0 4px 12px rgba(129, 140, 248, .4);
+      box-shadow: 0 0.25rem 0.75rem rgba(129, 140, 248, .4);
     }
 
     .trip-chips-arrow:active {
@@ -1585,8 +1685,8 @@
     }
 
     .trip-chips-arrow svg {
-      width: 16px;
-      height: 16px;
+      width: 1rem;
+      height: 1rem;
       pointer-events: none !important;
     }
 
@@ -1599,21 +1699,21 @@
     }
 
     .trip-chips-arrow-left {
-      margin-right: 8px;
+      margin-right: 0.5rem;
     }
 
     .trip-chips-arrow-right {
-      margin-left: 8px;
+      margin-left: 0.5rem;
     }
 
     html[dir="rtl"] .trip-chips-arrow-left {
       margin-right: 0;
-      margin-left: 8px;
+      margin-left: 0.5rem;
     }
 
     html[dir="rtl"] .trip-chips-arrow-right {
       margin-left: 0;
-      margin-right: 8px;
+      margin-right: 0.5rem;
     }
 
     html[dir="rtl"] .trip-chips-arrow-left svg {
@@ -1625,29 +1725,29 @@
     }
 
     .trip-chips-arrow svg {
-      width: 14px;
-      height: 14px;
+      width: 0.875rem;
+      height: 0.875rem;
     }
 
 
 
     .trip-chips-arrow-left {
-      margin-right: 6px;
+      margin-right: 0.375rem;
     }
 
     .trip-chips-arrow-right {
-      margin-left: 6px;
+      margin-left: 0.375rem;
     }
 
     /* RTL support for arrows */
     html[dir="rtl"] .trip-chips-arrow-left {
       margin-right: 0;
-      margin-left: 6px;
+      margin-left: 0.375rem;
     }
 
     html[dir="rtl"] .trip-chips-arrow-right {
       margin-left: 0;
-      margin-right: 6px;
+      margin-right: 0.375rem;
     }
 
     html[dir="rtl"] .trip-chips-arrow-left svg {
@@ -1663,17 +1763,17 @@
       flex-wrap: nowrap;
       align-items: center;
       gap: 0;
-      margin: 8px 0 6px;
+      margin: 0.5rem 0 0.375rem;
       overflow-x: auto;
       overflow-y: hidden;
-      padding: 4px 0;
+      padding: 0.25rem 0;
       scroll-behavior: smooth;
       -webkit-overflow-scrolling: touch;
     }
 
     /* Hide scrollbar but keep functionality */
     .trip-chips::-webkit-scrollbar {
-      height: 4px;
+      height: 0.25rem;
     }
 
     .trip-chips::-webkit-scrollbar-track {
@@ -1682,7 +1782,7 @@
 
     .trip-chips::-webkit-scrollbar-thumb {
       background: rgba(148, 163, 184, 0.4);
-      border-radius: 2px;
+      border-radius: 0.125rem;
     }
 
     .trip-chips::-webkit-scrollbar-thumb:hover {
@@ -1692,10 +1792,10 @@
     .chip {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 6px 10px;
-      border-radius: 20px;
-      font-size: 11px;
+      gap: 0.25rem;
+      padding: 0.375rem 0.625rem;
+      border-radius: 1.25rem;
+      font-size: calc(0.6875rem * var(--text-scale));
       font-weight: 600;
       white-space: nowrap;
       position: relative;
@@ -1730,66 +1830,66 @@
     /* outer shape = coloured outline, inner shape = white fill */
     .chip-shape {
       display: inline-block;
-      padding: 2px 2.5px 2px 2px;
+      padding: 0.125rem 0.15625rem 0.125rem 0.125rem;
       background: var(--chip-color);
     }
 
     .chip-in {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 5px 16px 5px 10px;
-      background: #fff;
+      gap: 0.25rem;
+      padding: 0.3125rem 1rem 0.3125rem 0.625rem;
+      background: var(--c-surface);
     }
 
     /* start: flat back, pointed front (arrow) */
     .chip-start .chip-shape,
     .chip-start .chip-in {
-      clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+      clip-path: polygon(0 0, calc(100% - 0.625rem) 0, 100% 50%, calc(100% - 0.625rem) 100%, 0 100%);
     }
 
     /* end: notched back, pointed front (chevron) */
     .chip-end .chip-shape,
     .chip-end .chip-in {
-      clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%);
+      clip-path: polygon(0 0, calc(100% - 0.625rem) 0, 100% 50%, calc(100% - 0.625rem) 100%, 0 100%, 0.625rem 50%);
     }
 
     .chip-end .chip-in {
-      padding-left: 20px;
+      padding-left: 1.25rem;
     }
 
     /* the connector must reach into the notch of the end chip */
     .chip.chip-end:not(:first-child)::before {
-      width: 18px;
+      width: 1.125rem;
     }
 
-    /* higher specificity so it beats the generic 8px connector */
+    /* higher specificity so it beats the generic 0.5rem connector */
 
     html[dir="rtl"] .chip-shape {
-      padding: 2px 2px 2px 2.5px;
+      padding: 0.125rem 0.125rem 0.125rem 0.15625rem;
     }
 
     html[dir="rtl"] .chip-in {
-      padding: 5px 10px 5px 16px;
+      padding: 0.3125rem 0.625rem 0.3125rem 1rem;
     }
 
     html[dir="rtl"] .chip-end .chip-in {
-      padding-right: 20px;
+      padding-right: 1.25rem;
     }
 
     html[dir="rtl"] .chip-start .chip-shape,
     html[dir="rtl"] .chip-start .chip-in {
-      clip-path: polygon(100% 0, 10px 0, 0 50%, 10px 100%, 100% 100%);
+      clip-path: polygon(100% 0, 0.625rem 0, 0 50%, 0.625rem 100%, 100% 100%);
     }
 
     html[dir="rtl"] .chip-end .chip-shape,
     html[dir="rtl"] .chip-end .chip-in {
-      clip-path: polygon(100% 0, 10px 0, 0 50%, 10px 100%, 100% 100%, calc(100% - 10px) 50%);
+      clip-path: polygon(100% 0, 0.625rem 0, 0 50%, 0.625rem 100%, 100% 100%, calc(100% - 0.625rem) 50%);
     }
 
     html[dir="rtl"] .chip-end:not(:first-child)::before {
-      right: -8px;
-      width: 18px;
+      right: -0.5rem;
+      width: 1.125rem;
       left: auto;
     }
 
@@ -1807,10 +1907,11 @@
 
     /* Circle icon for start/end (was ::before, now a real element) */
     .chip-dot {
-      width: 12px;
-      height: 12px;
+      width: 0.75rem;
+      height: 0.75rem;
       border-radius: 50%;
-      background: #fff;
+      background: var(--c-surface);
+      color: var(--c-text);
       flex-shrink: 0;
     }
 
@@ -1820,9 +1921,9 @@
       content: '';
       position: absolute;
       top: 50%;
-      right: -8px;
-      width: 8px;
-      height: 3px;
+      right: -0.5rem;
+      width: 0.5rem;
+      height: 0.1875rem;
       background: var(--chip-color, #94a3b8);
       transform: translateY(-50%);
       z-index: 0;
@@ -1833,9 +1934,9 @@
       content: '';
       position: absolute;
       top: 50%;
-      left: -8px;
-      width: 8px;
-      height: 3px;
+      left: -0.5rem;
+      width: 0.5rem;
+      height: 0.1875rem;
       background: var(--chip-color, #94a3b8);
       transform: translateY(-50%);
       z-index: 0;
@@ -1844,17 +1945,17 @@
     /* RTL mirror */
     html[dir="rtl"] .chip:not(:last-child)::after {
       right: auto;
-      left: -8px;
+      left: -0.5rem;
     }
 
     html[dir="rtl"] .chip:not(:first-child)::before {
       left: auto;
-      right: -8px;
+      right: -0.5rem;
     }
 
     /* Consistent gap between chips — lines will fill it perfectly */
     .chip:not(:last-child) {
-      margin-right: 16px;
+      margin-right: 1rem;
     }
 
     /* Give the end chip extra left margin for the connecting line */
@@ -1865,7 +1966,7 @@
     /* RTL: chips flow right-to-left, so the spacing goes on the left of every chip but the last */
     html[dir="rtl"] .chip:not(:last-child) {
       margin-right: 0;
-      margin-left: 16px;
+      margin-left: 1rem;
     }
 
     html[dir="rtl"] .chip-transit .chip {
@@ -1875,16 +1976,16 @@
     .chip-or {
       display: block;
       align-self: center;
-      font-size: 10px;
+      font-size: calc(0.625rem * var(--text-scale));
       font-style: normal;
       font-weight: 800;
       line-height: 1;
-      color: #0f172a;
-      background: #fff;
-      border-radius: 8px;
-      padding: 2px 7px;
-      margin: 3px 0;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
+      color: var(--c-text);
+      background: var(--c-surface);
+      border-radius: 0.5rem;
+      padding: 0.125rem 0.4375rem;
+      margin: 0.1875rem 0;
+      box-shadow: 0 0.0625rem 0.1875rem rgba(0, 0, 0, .3);
     }
 
     /* several alternative lines stack vertically inside one transit chip */
@@ -1892,12 +1993,12 @@
       flex-direction: column;
       align-items: stretch;
       gap: 0;
-      border-radius: 16px;
+      border-radius: 1rem;
     }
 
     .chip-transit .chip {
       margin: 0;
-      padding: 3px 4px;
+      padding: 0.1875rem 0.25rem;
       background: transparent !important;
       justify-content: center;
     }
@@ -1909,18 +2010,18 @@
 
     /* white outline so the bus / metro / train icons stand out on coloured chips */
     .chip .mode-icon-img {
-      filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff);
+      filter: drop-shadow(0 0 0.0625rem #fff) drop-shadow(0 0 0.0625rem #fff) drop-shadow(0 0 0.0625rem #fff);
     }
 
     /* ── Stylized Sort Segmented Control ─────────────────────────────── */
     .sort-segmented-control {
       display: flex;
       background: var(--c-bg);
-      border: 1px solid var(--c-border);
-      border-radius: 12px;
-      padding: 4px;
-      margin-bottom: 12px;
-      gap: 4px;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.75rem;
+      padding: 0.25rem;
+      margin-bottom: 0.75rem;
+      gap: 0.25rem;
     }
 
     .sort-segment {
@@ -1928,13 +2029,13 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      padding: 10px 4px;
+      gap: 0.375rem;
+      padding: 0.625rem 0.25rem;
       border: none;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: transparent;
       color: var(--c-muted);
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       font-weight: 600;
       cursor: pointer;
       transition: all 0.2s ease;
@@ -1948,11 +2049,11 @@
     .sort-segment.active {
       background: var(--c-accent2);
       color: #ffffff;
-      box-shadow: 0 2px 8px rgba(129, 140, 248, 0.3);
+      box-shadow: 0 0.125rem 0.5rem rgba(129, 140, 248, 0.3);
     }
 
     .sort-segment .sort-icon {
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
     }
 
     .sort-segment {
@@ -1975,21 +2076,21 @@
     /* ── Mode Icon Images ────────────────────────────────────────────── */
     .mode-icon-img {
       display: inline-block;
-      width: 22px;
-      height: 22px;
+      width: 1.375rem;
+      height: 1.375rem;
       vertical-align: middle;
-      margin-right: 4px;
+      margin-right: 0.25rem;
       object-fit: contain;
     }
 
     html[dir="rtl"] .mode-icon-img {
       margin-right: 0;
-      margin-left: 4px;
+      margin-left: 0.25rem;
     }
 
     .trip-mode-option .mode-icon-img {
-      width: 20px;
-      height: 20px;
+      width: 1.25rem;
+      height: 1.25rem;
     }
 
     /* ── Favourites ─────────────────────────────────────────────────── */
@@ -1997,8 +2098,8 @@
       background: none;
       border: none;
       cursor: pointer;
-      font-size: 20px;
-      padding: 4px 8px;
+      font-size: calc(1.25rem * var(--text-scale));
+      padding: 0.25rem 0.5rem;
       opacity: 0.5;
       transition: all 0.2s;
       flex-shrink: 0;
@@ -2016,47 +2117,47 @@
 
     #menu-container {
       position: relative;
-      flex: 0 0 48px;
-      width: 48px;
-      height: 48px;
+      flex: 0 0 3rem;
+      width: 3rem;
+      height: 3rem;
       order: 1;
     }
 
     #menu-toggle {
-      width: 48px;
-      height: 48px;
+      width: 3rem;
+      height: 3rem;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 0;
       border-radius: var(--r);
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
+      border: 0.09375rem solid var(--c-border);
       color: var(--c-text);
       cursor: pointer;
-      box-shadow: 0 4px 24px rgba(0, 0, 0, .1);
+      box-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, .1);
     }
 
     #menu-toggle svg {
-      width: 23px;
-      height: 23px;
+      width: 1.4375rem;
+      height: 1.4375rem;
     }
 
     #main-menu {
       display: none;
       position: absolute;
-      top: calc(100% + 6px);
+      top: calc(100% + 0.375rem);
       right: 0;
       z-index: 500;
       flex-direction: column;
-      gap: 3px;
-      width: min(240px, 88vw);
-      padding: 8px;
+      gap: 0.1875rem;
+      width: min(15rem, 88vw);
+      padding: 0.5rem;
       box-sizing: border-box;
       background: var(--c-surface);
-      border: 1.5px solid var(--c-border);
-      border-radius: 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+      border: 0.09375rem solid var(--c-border);
+      border-radius: 0.75rem;
+      box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, .18);
     }
 
     #main-menu.open {
@@ -2065,17 +2166,17 @@
 
     .menu-action {
       width: 100%;
-      min-height: 44px;
+      min-height: 2.75rem;
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 9px 10px;
+      gap: 0.625rem;
+      padding: 0.5625rem 0.625rem;
       border: 0;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: transparent;
       color: var(--c-text);
       font: inherit;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       text-align: start;
       cursor: pointer;
     }
@@ -2086,12 +2187,12 @@
     }
 
     .menu-item-icon {
-      width: 22px;
-      flex: 0 0 22px;
+      width: 1.375rem;
+      flex: 0 0 1.375rem;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 18px;
+      font-size: calc(1.125rem * var(--text-scale));
       line-height: 1;
     }
 
@@ -2104,15 +2205,15 @@
       margin-inline-start: auto;
       background: #ef4444;
       color: white;
-      border-radius: 999px;
-      font-size: 10px;
+      border-radius: 62.4375rem;
+      font-size: calc(0.625rem * var(--text-scale));
       font-weight: 700;
-      min-width: 18px;
-      height: 18px;
+      min-width: 1.125rem;
+      height: 1.125rem;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 0 4px;
+      padding: 0 0.25rem;
     }
 
     #fav-panel {
@@ -2120,9 +2221,9 @@
       top: 0;
       right: 0;
       bottom: 0;
-      width: min(360px, 85vw);
+      width: min(22.5rem, 85vw);
       background: var(--c-surface);
-      box-shadow: -4px 0 32px rgba(0, 0, 0, .2);
+      box-shadow: -0.25rem 0 2rem rgba(0, 0, 0, .2);
       z-index: 1100;
       transform: translateX(100%);
       transition: transform 0.3s ease;
@@ -2138,8 +2239,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 16px;
-      border-bottom: 1px solid var(--c-border);
+      padding: 1rem;
+      border-bottom: 0.0625rem solid var(--c-border);
       background: var(--c-bg);
     }
 
@@ -2147,28 +2248,28 @@
       flex: 1;
       min-width: 0;
       margin: 0;
-      font-size: 16px;
+      font-size: calc(1rem * var(--text-scale));
       font-weight: 700;
     }
 
     .saved-panel-back {
       flex: none;
-      width: 34px;
-      height: 34px;
-      margin-inline-end: 8px;
+      width: 2.125rem;
+      height: 2.125rem;
+      margin-inline-end: 0.5rem;
       border: 0;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: transparent;
       color: var(--c-text);
-      font-size: 28px;
+      font-size: calc(1.75rem * var(--text-scale));
       line-height: 1;
       cursor: pointer;
     }
 
     #saved-panel-footer {
       flex: none;
-      padding: 8px;
-      border-top: 1px solid var(--c-border);
+      padding: 0.5rem;
+      border-top: 0.0625rem solid var(--c-border);
       background: var(--c-surface);
     }
 
@@ -2179,30 +2280,30 @@
 
     #saved-new-list-form {
       align-items: center;
-      gap: 6px;
-      padding-top: 4px;
+      gap: 0.375rem;
+      padding-top: 0.25rem;
     }
 
     #saved-new-list-form input {
       flex: 1;
       min-width: 0;
-      height: 40px;
+      height: 2.5rem;
       box-sizing: border-box;
-      padding: 0 10px;
-      border: 1px solid var(--c-border);
-      border-radius: 8px;
+      padding: 0 0.625rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.5rem;
       background: var(--c-bg);
       color: var(--c-text);
       font: inherit;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
     }
 
     #saved-new-list-form button,
     #saved-picker-done-btn {
-      min-height: 40px;
-      padding: 0 12px;
+      min-height: 2.5rem;
+      padding: 0 0.75rem;
       border: 0;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: var(--c-accent2);
       color: #fff;
       font: inherit;
@@ -2210,22 +2311,22 @@
     }
 
     #saved-new-list-form #saved-cancel-list-btn {
-      min-width: 38px;
+      min-width: 2.375rem;
       padding: 0;
       background: rgba(239, 68, 68, .08);
       color: #dc2626;
-      font-size: 22px;
+      font-size: calc(1.375rem * var(--text-scale));
     }
 
     #saved-picker-done-btn {
       width: 100%;
-      margin-top: 4px;
+      margin-top: 0.25rem;
     }
 
     .collection-row-arrow {
       margin-inline-start: auto;
       color: var(--c-muted);
-      font-size: 24px;
+      font-size: calc(1.5rem * var(--text-scale));
       line-height: 1;
       flex: none;
     }
@@ -2245,9 +2346,9 @@
 
     .saved-title-flag-icon {
       display: inline-block;
-      padding: 1px 5px;
-      margin-inline-end: 5px;
-      border-radius: 6px;
+      padding: 0.0625rem 0.3125rem;
+      margin-inline-end: 0.3125rem;
+      border-radius: 0.375rem;
       background: #64748b;
       color: #fff;
       font-size: .85em;
@@ -2255,18 +2356,18 @@
 
     .saved-collection-delete {
       flex: none;
-      width: 34px;
-      height: 34px;
+      width: 2.125rem;
+      height: 2.125rem;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       padding: 0;
-      border: 1px solid #dc2626;
-      border-radius: 9px;
+      border: 0.0625rem solid #dc2626;
+      border-radius: 0.5625rem;
       background: #dc2626;
       color: #fff;
       opacity: 1;
-      box-shadow: 0 3px 8px rgba(220, 38, 38, .2);
+      box-shadow: 0 0.1875rem 0.5rem rgba(220, 38, 38, .2);
     }
 
     .saved-collection-delete:hover {
@@ -2277,21 +2378,21 @@
     }
 
     .saved-collection-delete:focus-visible {
-      outline: 3px solid rgba(239, 68, 68, .32);
-      outline-offset: 2px;
+      outline: 0.1875rem solid rgba(239, 68, 68, .32);
+      outline-offset: 0.125rem;
     }
 
     .collection-picker-check {
       flex: none;
-      width: 26px;
-      height: 26px;
+      width: 1.625rem;
+      height: 1.625rem;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border: 1px solid var(--c-border);
+      border: 0.0625rem solid var(--c-border);
       border-radius: 50%;
       color: #fff;
-      font-size: 15px;
+      font-size: calc(0.9375rem * var(--text-scale));
     }
 
     .collection-picker-check.selected {
@@ -2302,27 +2403,27 @@
     .fav-panel-close {
       background: none;
       border: none;
-      font-size: 24px;
+      font-size: calc(1.5rem * var(--text-scale));
       cursor: pointer;
       color: var(--c-muted);
-      padding: 0 4px;
+      padding: 0 0.25rem;
     }
 
     .fav-list {
       flex: 1;
       overflow-y: auto;
-      padding: 8px;
+      padding: 0.5rem;
     }
 
     .fav-item {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px;
-      border-radius: 10px;
+      gap: 0.75rem;
+      padding: 0.75rem;
+      border-radius: 0.625rem;
       cursor: pointer;
       transition: background 0.15s;
-      margin-bottom: 4px;
+      margin-bottom: 0.25rem;
     }
 
     .fav-item:hover {
@@ -2330,14 +2431,14 @@
     }
 
     .fav-item-icon {
-      width: 40px;
-      height: 40px;
-      border-radius: 10px;
+      width: 2.5rem;
+      height: 2.5rem;
+      border-radius: 0.625rem;
       background: rgba(245, 158, 11, 0.15);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 18px;
+      font-size: calc(1.125rem * var(--text-scale));
       flex-shrink: 0;
     }
 
@@ -2351,7 +2452,7 @@
     }
 
     .fav-item-name {
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       font-weight: 600;
       color: var(--c-text);
       white-space: nowrap;
@@ -2360,19 +2461,19 @@
     }
 
     .fav-item-cat {
-      font-size: 11px;
+      font-size: calc(0.6875rem * var(--text-scale));
       color: var(--c-muted);
-      margin-top: 2px;
+      margin-top: 0.125rem;
     }
 
     .fav-item-delete {
       background: none;
       border: none;
       cursor: pointer;
-      font-size: 18px;
+      font-size: calc(1.125rem * var(--text-scale));
       color: var(--c-muted);
-      padding: 6px;
-      border-radius: 6px;
+      padding: 0.375rem;
+      border-radius: 0.375rem;
       opacity: 0.6;
       transition: all 0.15s;
     }
@@ -2384,16 +2485,16 @@
     }
 
     .fav-empty {
-      padding: 40px 20px;
+      padding: 2.5rem 1.25rem;
       text-align: center;
       color: var(--c-muted);
-      font-size: 13px;
+      font-size: calc(0.8125rem * var(--text-scale));
     }
 
     .fav-empty-icon {
-      font-size: 48px;
+      font-size: calc(3rem * var(--text-scale));
       opacity: 0.3;
-      margin-bottom: 12px;
+      margin-bottom: 0.75rem;
     }
 
     /* ── Menu and language choices ───────────────────────────────────────── */
@@ -2417,29 +2518,29 @@
     }
 
     #lang-toggle {
-      min-height: 44px;
+      min-height: 2.75rem;
       height: auto;
-      padding: 9px 10px;
+      padding: 0.5625rem 0.625rem;
       border: 0;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: transparent;
       color: var(--c-text);
       display: flex;
       align-items: center;
       justify-content: flex-start;
-      gap: 10px;
+      gap: 0.625rem;
       cursor: pointer;
       box-shadow: none;
       backdrop-filter: none;
       font: inherit;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       text-align: start;
     }
 
     #lang-toggle svg {
-      width: 19px;
-      height: 19px;
-      flex: 0 0 19px;
+      width: 1.1875rem;
+      height: 1.1875rem;
+      flex: 0 0 1.1875rem;
     }
 
     #lang-toggle [data-menu-label] {
@@ -2448,7 +2549,7 @@
 
     .menu-chevron {
       color: var(--c-muted);
-      font-size: 17px;
+      font-size: calc(1.0625rem * var(--text-scale));
       line-height: 1;
     }
 
@@ -2456,13 +2557,13 @@
       display: none;
       position: static;
       width: auto;
-      margin: 2px 0 3px 28px;
-      padding: 4px;
+      margin: 0.125rem 0 0.1875rem 1.75rem;
+      padding: 0.25rem;
       flex-direction: column;
-      gap: 2px;
+      gap: 0.125rem;
       background: var(--c-bg);
-      border: 1px solid var(--c-border);
-      border-radius: 8px;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.5rem;
       box-shadow: none;
       backdrop-filter: none;
     }
@@ -2473,13 +2574,13 @@
 
     .lang-choice {
       width: 100%;
-      padding: 9px 10px;
+      padding: 0.5625rem 0.625rem;
       border: 0;
-      border-radius: 8px;
+      border-radius: 0.5rem;
       background: transparent;
       color: var(--c-text);
       text-align: start;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       cursor: pointer;
     }
 
@@ -2504,7 +2605,7 @@
     #menu-toggle:active {
       background: var(--c-accent2) !important;
       color: #ffffff !important;
-      box-shadow: 0 2px 8px rgba(129, 140, 248, .3);
+      box-shadow: 0 0.125rem 0.5rem rgba(129, 140, 248, .3);
     }
 
     .menu-action:active .menu-chevron,
@@ -2580,9 +2681,9 @@
     }
 
     html[dir="rtl"] .step .ico {
-      width: 22px !important;
+      width: 1.375rem !important;
       text-align: center !important;
-      margin-left: 10px !important;
+      margin-left: 0.625rem !important;
       margin-right: 0 !important;
       order: 2 !important;
     }
@@ -2594,41 +2695,41 @@
 
     .chip-sep {
       color: var(--c-muted);
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
     }
 
     .trip-subline {
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       color: var(--c-muted);
     }
 
     .tag {
       background: #dcfce7;
       color: #166534;
-      border-radius: 6px;
-      padding: 1px 6px;
-      font-size: 11px;
+      border-radius: 0.375rem;
+      padding: 0.0625rem 0.375rem;
+      font-size: calc(0.6875rem * var(--text-scale));
     }
 
     .trip-steps {
-      margin-top: 10px;
-      border-top: 1px solid var(--c-border);
-      padding-top: 8px;
+      margin-top: 0.625rem;
+      border-top: 0.0625rem solid var(--c-border);
+      padding-top: 0.5rem;
     }
 
     .step {
       display: flex;
-      gap: 10px;
-      font-size: 15px;
+      gap: 0.625rem;
+      font-size: calc(0.9375rem * var(--text-scale));
       line-height: 1.45;
-      padding: 6px 0;
-      border-radius: 8px;
+      padding: 0.375rem 0;
+      border-radius: 0.5rem;
       transition: background-color 180ms ease, opacity 180ms ease;
     }
 
     .step.active {
       background: rgba(59, 130, 246, .1);
-      padding-inline: 7px;
+      padding-inline: 0.4375rem;
     }
 
     .step.active .ico {
@@ -2640,54 +2741,54 @@
     }
 
     .step .ico {
-      width: 22px;
+      width: 1.375rem;
       text-align: center;
       flex: none;
     }
 
     .step small {
       color: var(--c-muted);
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       line-height: 1.6;
     }
 
     /* Arabic glyphs render smaller, so give them one more step */
     html[dir="rtl"] .step {
-      font-size: 17px;
+      font-size: calc(1.0625rem * var(--text-scale));
     }
 
     html[dir="rtl"] .step small {
-      font-size: 16px;
+      font-size: calc(1rem * var(--text-scale));
     }
 
     #trip-handle {
       cursor: pointer;
-      padding: 6px 0;
+      padding: 0.375rem 0;
       background-clip: content-box;
-      width: 60px;
-      height: 16px;
+      width: 3.75rem;
+      height: 1rem;
       box-sizing: border-box;
-      margin: 0 auto 2px;
-      background: linear-gradient(var(--c-border), var(--c-border)) center / 40px 4px no-repeat;
+      margin: 0 auto 0.125rem;
+      background: linear-gradient(var(--c-border), var(--c-border)) center / 2.5rem 0.25rem no-repeat;
       border-radius: 0;
     }
 
     #trip-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 0.375rem;
       flex: none;
     }
 
     #trip-toggle {
-      width: 40px;
-      height: 40px;
+      width: 2.5rem;
+      height: 2.5rem;
       display: flex;
       align-items: center;
       justify-content: center;
       background: rgba(129, 140, 248, .14);
-      border: 1px solid rgba(129, 140, 248, .3);
-      border-radius: 10px;
+      border: 0.0625rem solid rgba(129, 140, 248, .3);
+      border-radius: 0.625rem;
       color: var(--c-accent2);
       cursor: pointer;
       padding: 0;
@@ -2695,8 +2796,8 @@
     }
 
     #trip-toggle svg {
-      width: 24px;
-      height: 24px;
+      width: 1.5rem;
+      height: 1.5rem;
       transition: transform 380ms ease;
     }
 
@@ -2706,9 +2807,9 @@
 
     #trip-mini {
       display: none;
-      font-size: 12px;
+      font-size: calc(0.75rem * var(--text-scale));
       color: var(--c-muted);
-      margin: 2px 0 4px;
+      margin: 0.125rem 0 0.25rem;
     }
 
     .trip-mini-step {
@@ -2739,10 +2840,10 @@
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 1.25rem;
       background: rgba(15, 23, 42, .58);
-      backdrop-filter: blur(5px);
-      -webkit-backdrop-filter: blur(5px);
+      backdrop-filter: blur(0.3125rem);
+      -webkit-backdrop-filter: blur(0.3125rem);
     }
 
     #route-cancel-modal.open,
@@ -2751,22 +2852,22 @@
     }
 
     .route-cancel-dialog {
-      width: min(100%, 380px);
+      width: min(100%, 23.75rem);
       box-sizing: border-box;
-      padding: 24px;
-      border: 1px solid var(--c-border);
-      border-radius: 22px;
+      padding: 1.5rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 1.375rem;
       background: var(--c-surface);
       color: var(--c-text);
       text-align: center;
-      box-shadow: 0 24px 70px rgba(0, 0, 0, .28);
+      box-shadow: 0 1.5rem 4.375rem rgba(0, 0, 0, .28);
       animation: route-cancel-enter 220ms cubic-bezier(.2, .8, .2, 1) both;
     }
 
     @keyframes route-cancel-enter {
       from {
         opacity: 0;
-        transform: translateY(10px) scale(.97);
+        transform: translateY(0.625rem) scale(.97);
       }
 
       to {
@@ -2778,44 +2879,44 @@
     .route-cancel-icon {
       display: grid;
       place-items: center;
-      width: 58px;
-      height: 58px;
-      margin: 0 auto 15px;
-      border: 1px solid rgba(239, 68, 68, .2);
-      border-radius: 18px;
+      width: 3.625rem;
+      height: 3.625rem;
+      margin: 0 auto 0.9375rem;
+      border: 0.0625rem solid rgba(239, 68, 68, .2);
+      border-radius: 1.125rem;
       background: linear-gradient(145deg, rgba(239, 68, 68, .16), rgba(239, 68, 68, .06));
       color: #dc2626;
-      font-size: 34px;
+      font-size: calc(2.125rem * var(--text-scale));
       font-weight: 500;
       line-height: 1;
     }
 
     .route-cancel-dialog h2 {
-      margin: 0 0 8px;
-      font-size: 19px;
+      margin: 0 0 0.5rem;
+      font-size: calc(1.1875rem * var(--text-scale));
       line-height: 1.3;
     }
 
     .route-cancel-dialog p {
       margin: 0;
       color: var(--c-muted);
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       line-height: 1.55;
     }
 
     .route-cancel-actions {
       display: flex;
-      gap: 10px;
-      margin-top: 22px;
+      gap: 0.625rem;
+      margin-top: 1.375rem;
     }
 
     .route-cancel-actions button {
       flex: 1;
-      min-height: 46px;
-      padding: 0 12px;
-      border-radius: 12px;
+      min-height: 2.875rem;
+      padding: 0 0.75rem;
+      border-radius: 0.75rem;
       font: inherit;
-      font-size: 14px;
+      font-size: calc(0.875rem * var(--text-scale));
       font-weight: 700;
       cursor: pointer;
       transition: transform 140ms ease, filter 140ms ease;
@@ -2826,23 +2927,23 @@
     }
 
     #route-cancel-keep {
-      border: 1px solid var(--c-border);
+      border: 0.0625rem solid var(--c-border);
       background: var(--c-bg);
       color: var(--c-text);
     }
 
     #list-delete-keep {
-      border: 1px solid var(--c-border);
+      border: 0.0625rem solid var(--c-border);
       background: var(--c-bg);
       color: var(--c-text);
     }
 
     #route-cancel-confirm,
     #list-delete-confirm {
-      border: 1px solid #dc2626;
+      border: 0.0625rem solid #dc2626;
       background: linear-gradient(135deg, #ef4444, #dc2626);
       color: #fff;
-      box-shadow: 0 5px 14px rgba(220, 38, 38, .22);
+      box-shadow: 0 0.3125rem 0.875rem rgba(220, 38, 38, .22);
     }
 
     .route-cancel-actions button:hover {
@@ -2862,9 +2963,116 @@
 
     .trip-foot {
       text-align: center;
-      font-size: 11px;
+      font-size: calc(0.6875rem * var(--text-scale));
       color: var(--c-muted);
-      padding: 4px 0 2px;
+      padding: 0.25rem 0 0.125rem;
+    }
+
+    /* Responsive sizing for the complete app UI. Rem based dimensions scale
+       with the fluid root size; viewport units keep panels within short screens. */
+    #map { height: 100dvh; }
+
+    #search-results,
+    #origin-results {
+      max-height: min(62dvh, calc(100dvh - 10rem));
+    }
+
+    #map-controls {
+      right: max(env(safe-area-inset-right, 0px), var(--ui-edge));
+      bottom: calc(var(--ui-edge) + env(safe-area-inset-bottom, 0px));
+      gap: var(--ui-gap);
+    }
+
+    #map-controls .icon-btn {
+      width: clamp(2.5rem, 10vw, 3rem);
+      height: clamp(2.5rem, 10vw, 3rem);
+      border-radius: clamp(0.625rem, 3vw, 0.875rem);
+    }
+
+    #routing-panel {
+      left: var(--ui-edge);
+      right: var(--ui-edge);
+      bottom: calc(var(--ui-edge) + env(safe-area-inset-bottom, 0px));
+      max-height: min(56dvh, 36rem);
+      overflow-y: auto;
+      box-sizing: border-box;
+      padding: clamp(0.75rem, 3vw, 1rem);
+    }
+
+    #panel {
+      max-height: min(76dvh, 44rem);
+      overflow-y: auto;
+      box-sizing: border-box;
+      padding: clamp(1rem, 4vw, 1.5rem);
+      padding-bottom: calc(clamp(1rem, 4vw, 1.5rem) + env(safe-area-inset-bottom, 0px));
+    }
+
+    #data-collection-panel {
+      top: var(--app-top);
+      left: max(env(safe-area-inset-left, 0px), var(--ui-edge));
+      right: max(env(safe-area-inset-right, 0px), var(--ui-edge));
+      max-height: calc(100dvh - var(--app-top) - var(--ui-edge));
+      overflow-y: auto;
+      box-sizing: border-box;
+      padding: clamp(0.75rem, 3vw, 1rem);
+    }
+
+    #trip-sheet {
+      max-height: min(70dvh, 44rem);
+      padding-left: clamp(0.75rem, 4vw, 1.25rem);
+      padding-right: clamp(0.75rem, 4vw, 1.25rem);
+    }
+
+    #main-menu {
+      max-height: min(82dvh, 40rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    #customize-modal,
+    #customize-ui-modal,
+    #route-cancel-modal,
+    #list-delete-modal {
+      padding: var(--ui-edge);
+      padding-bottom: calc(var(--ui-edge) + env(safe-area-inset-bottom, 0px));
+    }
+
+    #customize-content {
+      width: min(100%, 32rem);
+      max-height: min(90dvh, 50rem);
+      padding: clamp(0.875rem, 4vw, 1.25rem);
+    }
+
+    #customize-ui-content {
+      width: min(100%, 32rem);
+      max-height: min(90dvh, 50rem);
+      padding: clamp(0.875rem, 4vw, 1.25rem);
+    }
+
+    #debug-panel {
+      top: calc(var(--app-top) + var(--search-height) + var(--ui-gap));
+      left: var(--ui-edge);
+      right: var(--ui-edge);
+      max-height: min(32dvh, 14rem);
+      overflow: auto;
+    }
+
+    @media (max-height: 34rem) and (orientation: landscape) {
+      :root { --ui-base-font: clamp(12px, 2.8vh, 16px); font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px); }
+      #topbar { gap: 0.375rem; }
+      #poi-category-strip,
+      #poi-category-tabs { height: clamp(1.75rem, 7vh, 2.125rem); }
+      #trip-sheet { max-height: 84dvh; }
+      #map-controls .icon-btn { width: clamp(2.125rem, 8vh, 2.625rem); height: clamp(2.125rem, 8vh, 2.625rem); }
+    }
+
+    @media (max-width: 22rem) {
+      :root { --ui-base-font: 14px; font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px); }
+      #search-wrap { min-width: 0; }
+      #search-box { padding-inline: 0.5rem; }
+      .customize-field { grid-template-columns: minmax(0, 1fr) minmax(5rem, 6rem); }
+      .customize-actions { flex-wrap: wrap; }
+      .customize-actions button { min-width: 5.5rem; }
     }
   </style>
 </head>
@@ -2904,7 +3112,7 @@
 
   <!-- UI Toggle Button -->
   <button id="ui-toggle-btn"
-    style="position: fixed; top: 14px; right: 12px; z-index: 1000; width: 48px; height: 48px; border-radius: 14px; background: #ffffff; border: 1.5px solid rgba(0,0,0,0.09); box-shadow: 0 4px 24px rgba(0,0,0,0.1); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 20px;"
+    style="position: fixed; top: var(--app-top); right: max(env(safe-area-inset-right, 0px), var(--ui-edge)); z-index: 1000; width: 3rem; height: 3rem; border-radius: 0.875rem; background: var(--c-surface); border: 0.09375rem solid var(--c-border); color: var(--c-text); box-shadow: 0 0.25rem 1.5rem rgba(0,0,0,0.1); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: calc(1.25rem * var(--text-scale));"
     title="Toggle UI">⚙️</button>
 
   <!-- ── DATA COLLECTION PANEL ─────────────────────────────────────────────── -->
@@ -2912,11 +3120,56 @@
   <div id="save-modal">
     <div id="save-modal-content">
       <h3>✅ Route Saved!</h3>
-      <p style="margin:0;font-size:12px;color:var(--c-muted)">Copy the GeoJSON below or share it:</p>
+      <p style="margin:0;font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted)">Copy the GeoJSON below or share it:</p>
       <textarea id="save-modal-textarea" readonly></textarea>
       <button class="btn-copy" onclick="copyModalContent()">📋 Copy to Clipboard</button>
       <button class="btn-close" onclick="closeSaveModal()">✖ Close</button>
     </div>
+  </div>
+
+  <div id="customize-modal" aria-hidden="true">
+    <section id="customize-content" role="dialog" aria-modal="true" aria-labelledby="customize-title">
+      <h3 id="customize-title" data-dialog-label="customize_routing_title">Customize routing</h3>
+      <p data-dialog-label="customize_help">These settings change how routes are calculated on this device.</p>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_access">Maximum walk to transit (m)</span><small data-dialog-label="setting_walk_access_help">How far you can walk to reach a transit stop.</small></span><input id="setting-walk-access" type="number" min="100" max="10000" step="50"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_only">Maximum walking-only trip (m)</span><small data-dialog-label="setting_walk_only_help">Show a walking-only route when the trip is within this distance.</small></span><input id="setting-walk-only" type="number" min="100" max="20000" step="100"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_speed">Walking speed (m/s)</span><small data-dialog-label="setting_walk_speed_help">Used to estimate how long walking parts take.</small></span><input id="setting-walk-speed" type="number" min="0.5" max="2.5" step="0.05"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_detour">Estimated street detour (×)</span><small data-dialog-label="setting_walk_detour_help">Adjusts straight-line distance to account for street paths.</small></span><input id="setting-walk-detour" type="number" min="1" max="2.5" step="0.05"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_transfer_distance">Maximum transfer walk (m)</span><small data-dialog-label="setting_transfer_distance_help">Limits how far you walk between transit services.</small></span><input id="setting-transfer-distance" type="number" min="50" max="3000" step="50"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_transfer_time">Minimum transfer time (s)</span><small data-dialog-label="setting_transfer_time_help">Adds this minimum time when estimating a transfer.</small></span><input id="setting-transfer-time" type="number" min="0" max="900" step="15"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_route_count">Number of route options</span><small data-dialog-label="setting_route_count_help">Maximum number of alternatives shown in the planner.</small></span><input id="setting-route-count" type="number" min="1" max="10" step="1"></label>
+      <div class="customize-actions">
+        <button id="customize-save" type="button" data-dialog-label="customize_save">Save</button>
+        <button id="customize-reset" type="button" data-dialog-label="customize_reset">Defaults</button>
+        <button id="customize-close" type="button" data-dialog-label="customize_close">Close</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="customize-ui-modal" aria-hidden="true">
+    <section id="customize-ui-content" role="dialog" aria-modal="true" aria-labelledby="customize-ui-title">
+      <h3 id="customize-ui-title" data-dialog-label="customize_ui_title">Customize UI</h3>
+      <p data-dialog-label="customize_ui_help">Adjust interface and text size, or turn on dark mode.</p>
+      <label class="ui-setting" for="ui-size-range">
+        <span class="ui-setting-head"><span data-dialog-label="ui_size">Interface size</span><output id="ui-size-value" for="ui-size-range">100%</output></span>
+        <input id="ui-size-range" type="range" min="80" max="125" step="5" value="100">
+        <small data-dialog-label="ui_size_help">Scales buttons, panels, spacing, and other interface elements.</small>
+      </label>
+      <label class="ui-setting" for="text-size-range">
+        <span class="ui-setting-head"><span data-dialog-label="text_size">Text size</span><output id="text-size-value" for="text-size-range">100%</output></span>
+        <input id="text-size-range" type="range" min="80" max="140" step="5" value="100">
+        <small data-dialog-label="text_size_help">Changes text size without changing panel dimensions.</small>
+      </label>
+      <label class="ui-setting ui-setting-toggle">
+        <span class="ui-setting-copy"><span data-dialog-label="dark_mode">Dark mode</span><br><small data-dialog-label="dark_mode_help">Darkens the app panels, fields, and surfaces.</small></span>
+        <input id="dark-mode-toggle" type="checkbox" aria-label="Dark mode">
+      </label>
+      <div class="customize-actions">
+        <button id="ui-settings-save" type="button" data-dialog-label="ui_save">Save</button>
+        <button id="ui-settings-reset" type="button" data-dialog-label="ui_reset">Defaults</button>
+        <button id="ui-settings-close" type="button" data-dialog-label="ui_close">Close</button>
+      </div>
+    </section>
   </div>
 
   <div id="data-collection-panel">
@@ -2931,20 +3184,20 @@
       <button id="dc-btn-start" class="dc-btn dc-btn-start" onclick="startRecording()" disabled>▶ Start</button>
       <button id="dc-btn-stop" class="dc-btn dc-btn-stop" onclick="stopRecording()" disabled>⏹ Stop & Save</button>
     </div>
-    <select id="dc-point-type" class="dc-input" style="margin-bottom: 8px; padding: 10px;">
+    <select id="dc-point-type" class="dc-input" style="margin-bottom: 0.5rem; padding: 0.625rem;">
       <option value="point" selected>📍 Point (Default)</option>
       <option value="in">🟢 In</option>
       <option value="out">🔴 Out</option>
       <option value="bench">🪑 Bench</option>
       <option value="ticket_booth">🎟️ Ticket Booth</option>
     </select>
-    <div class="dc-buttons" style="margin-top: 8px;">
+    <div class="dc-buttons" style="margin-top: 0.5rem;">
       <button id="dc-btn-mark" class="dc-btn dc-btn-mark" onclick="markCurrentPoint()" disabled>📍 Mark Point</button>
       <button id="dc-btn-follow" class="dc-btn" style="background: var(--c-accent2); color: white;"
         onclick="toggleFollowMode()">🎯 Follow</button>
     </div>
-    <div id="navigator-ui" style="margin-top: 8px; padding: 12px; background: var(--c-bg); border-radius: 8px;">
-      <div id="nav-info" style="font-size: 12px; margin-bottom: 8px; font-weight: 600;">Loading primary route...</div>
+    <div id="navigator-ui" style="margin-top: 0.5rem; padding: 0.75rem; background: var(--c-bg); border-radius: 0.5rem;">
+      <div id="nav-info" style="font-size: calc(0.75rem * var(--text-scale)); margin-bottom: 0.5rem; font-weight: 600;">Loading primary route...</div>
     </div>
     <div class="dc-info" id="dc-info-text">Waiting for GPS signal...</div>
   </div>
@@ -2963,6 +3216,18 @@
           <span class="menu-item-icon" aria-hidden="true">🔖</span>
           <span data-menu-label="saved_locations">المواقع المحفوظة</span>
           <span class="fav-badge" id="fav-badge" style="display:none;">0</span>
+        </button>
+        <button id="data-collection-menu-btn" class="menu-action" type="button" role="menuitem" title="Data collection">
+          <span class="menu-item-icon" aria-hidden="true">📍</span>
+          <span>Data collection</span>
+        </button>
+        <button id="customize-routing-menu-btn" class="menu-action" type="button" role="menuitem" title="Customize routing">
+          <span class="menu-item-icon" aria-hidden="true">⚙️</span>
+          <span data-menu-label="customize_routing">Customize routing</span>
+        </button>
+        <button id="customize-ui-menu-btn" class="menu-action" type="button" role="menuitem" title="Customize UI">
+          <span class="menu-item-icon" aria-hidden="true">🎨</span>
+          <span data-menu-label="customize_ui">Customize UI</span>
         </button>
         <div id="lang-switcher">
           <button id="lang-toggle" class="menu-action" type="button" role="menuitem" aria-haspopup="true"
@@ -3081,59 +3346,59 @@
     <button class="icon-btn" id="btn-satellite" title="Satellite View">🛰️</button>
   </div>
   <div id="debug-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
       <span style="font-weight:600">Debug Logs</span>
       <div>
         <button onclick="debugRails()"
-          style="background:#7c3aed;border:none;border-radius:4px;padding:4px 10px;font-size:11px;cursor:pointer;margin-right:4px;color:#fff">🚆
+          style="background:#7c3aed;border:none;border-radius:0.25rem;padding:0.25rem 0.625rem;font-size:calc(0.6875rem * var(--text-scale));cursor:pointer;margin-right:0.25rem;color:#fff">🚆
           Rails</button>
         <button onclick="inspectMapCenter()"
-          style="background:var(--c-accent2);border:none;border-radius:4px;padding:4px 10px;font-size:11px;cursor:pointer;margin-right:4px;color:#fff">🔍
+          style="background:var(--c-accent2);border:none;border-radius:0.25rem;padding:0.25rem 0.625rem;font-size:calc(0.6875rem * var(--text-scale));cursor:pointer;margin-right:0.25rem;color:#fff">🔍
           Inspect Center</button>
         <button onclick="copyDebugLogs()"
-          style="background:var(--c-accent);border:none;border-radius:4px;padding:4px 10px;font-size:11px;cursor:pointer">📋
+          style="background:var(--c-accent);border:none;border-radius:0.25rem;padding:0.25rem 0.625rem;font-size:calc(0.6875rem * var(--text-scale));cursor:pointer">📋
           Copy</button>
       </div>
     </div>
     <div id="debug-content"></div>
   </div>
   <div id="routing-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><span
-        style="font-weight:600;font-size:14px">🗺️ Route</span><button onclick="toggleRoutingPanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:20px;cursor:pointer">×</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🗺️ Route</span><button onclick="toggleRoutingPanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
 
-    <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;margin-bottom:12px">
+    <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:0.5rem;align-items:center;margin-bottom:0.75rem">
       <input id="from-input" class="route-input" type="text" placeholder="From: lat,lng" readonly
         onfocus="setActiveRouteInput('from-input')">
-      <span style="color:var(--c-muted);font-size:12px">→</span>
+      <span style="color:var(--c-muted);font-size:calc(0.75rem * var(--text-scale))">→</span>
       <input id="to-input" class="route-input" type="text" placeholder="To: lat,lng" readonly
         onfocus="setActiveRouteInput('to-input')">
     </div>
 
 
-    <div style="display:flex;gap:8px;margin-bottom:12px">
+    <div style="display:flex;gap:0.5rem;margin-bottom:0.75rem">
       <button onclick="planRoute('car')"
-        style="flex:1;padding:10px;background:var(--c-accent2);border:none;border-radius:8px;color:#ffffff;font-weight:600;font-size:13px;cursor:pointer">🚗
+        style="flex:1;padding:0.625rem;background:var(--c-accent2);border:none;border-radius:0.5rem;color:#ffffff;font-weight:600;font-size:calc(0.8125rem * var(--text-scale));cursor:pointer">🚗
         Car</button>
       <button onclick="planRoute('walk')"
-        style="flex:1;padding:10px;background:var(--c-warn);border:none;border-radius:8px;color:#ffffff;font-weight:600;font-size:13px;cursor:pointer">🚶
+        style="flex:1;padding:0.625rem;background:var(--c-warn);border:none;border-radius:0.5rem;color:#ffffff;font-weight:600;font-size:calc(0.8125rem * var(--text-scale));cursor:pointer">🚶
         Walk</button>
     </div>
-    <div id="route-result" style="text-align:center;font-size:13px;color:var(--c-muted);min-height:20px"></div>
+    <div id="route-result" style="text-align:center;font-size:calc(0.8125rem * var(--text-scale));color:var(--c-muted);min-height:1.25rem"></div>
   </div>
   <div id="bus-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><span
-        style="font-weight:600;font-size:14px">🚌 Bus Routes</span><button onclick="toggleBusPanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:20px;cursor:pointer">×</button></div>
-    <div id="bus-route-list" style="max-height: 300px; overflow-y: auto;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚌 Bus Routes</span><button onclick="toggleBusPanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
+    <div id="bus-route-list" style="max-height: 18.75rem; overflow-y: auto;">
       <!-- Checkboxes will be injected here -->
     </div>
   </div>
   <div id="Ligne-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><span
-        style="font-weight:600;font-size:14px">🚆 Ligne / Metro</span><button onclick="toggleLignePanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:20px;cursor:pointer">×</button></div>
-    <div id="Ligne-route-list" style="max-height: 300px; overflow-y: auto;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚆 Ligne / Metro</span><button onclick="toggleLignePanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
+    <div id="Ligne-route-list" style="max-height: 18.75rem; overflow-y: auto;">
       <!-- Checkboxes will be injected here -->
     </div>
   </div>
@@ -3150,19 +3415,19 @@
   <!-- numbered label on the map so you can verify sequential order visually. -->
   <!-- Tap "Clear" to remove all labels before loading the next file.         -->
   <div id="coord-debug-panel" style="
-    display:none; position:fixed; bottom:20px; left:12px; right:12px;
-    background:var(--c-surface); border:1.5px solid var(--c-border);
-    border-radius:var(--r); padding:14px; z-index:300;
-    box-shadow:0 8px 32px rgba(0,0,0,.15);
+    display:none; position:fixed; bottom:1.25rem; left:0.75rem; right:0.75rem;
+    background:var(--c-surface); border:0.09375rem solid var(--c-border);
+    border-radius:var(--r); padding:0.875rem; z-index:300;
+    box-shadow:0 0.5rem 2rem rgba(0,0,0,.15);
   ">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <span style="font-weight:600;font-size:13px">🔢 Coordinate Order Debug</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.625rem">
+      <span style="font-weight:600;font-size:calc(0.8125rem * var(--text-scale))">🔢 Coordinate Order Debug</span>
       <button onclick="document.getElementById('coord-debug-panel').style.display='none'"
-        style="background:none;border:none;color:var(--c-muted);font-size:20px;cursor:pointer;line-height:1">×</button>
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer;line-height:1">×</button>
     </div>
     <select id="coord-debug-file" style="
-      width:100%;box-sizing:border-box;background:var(--c-bg);border:1px solid var(--c-border);
-      border-radius:8px;padding:8px 10px;color:var(--c-text);font-size:13px;margin-bottom:10px;
+      width:100%;box-sizing:border-box;background:var(--c-bg);border:0.0625rem solid var(--c-border);
+      border-radius:0.5rem;padding:0.5rem 0.625rem;color:var(--c-text);font-size:calc(0.8125rem * var(--text-scale));margin-bottom:0.625rem;
     ">
       <option value="">— pick a route file —</option>
       <option value="light_metro_1_departure_track.json">Metro 1 Departure</option>
@@ -3177,18 +3442,18 @@
       <option value="light_metro_5_return_track.json">Metro 5 Return</option>
       <option value="tgm_routes.json">TGM Routes</option>
     </select>
-    <div style="display:flex;gap:8px">
+    <div style="display:flex;gap:0.5rem">
       <button onclick="debugRouteCoords()"
-        style="flex:1;padding:9px;background:var(--c-accent2);border:none;border-radius:8px;color:#fff;font-weight:600;font-size:13px;cursor:pointer">
+        style="flex:1;padding:0.5625rem;background:var(--c-accent2);border:none;border-radius:0.5rem;color:#fff;font-weight:600;font-size:calc(0.8125rem * var(--text-scale));cursor:pointer">
         🔢 Show Numbers
       </button>
       <button onclick="clearCoordDebug()"
-        style="flex:1;padding:9px;background:var(--c-bg);border:1px solid var(--c-border);border-radius:8px;color:var(--c-text);font-weight:600;font-size:13px;cursor:pointer">
+        style="flex:1;padding:0.5625rem;background:var(--c-bg);border:0.0625rem solid var(--c-border);border-radius:0.5rem;color:var(--c-text);font-weight:600;font-size:calc(0.8125rem * var(--text-scale));cursor:pointer">
         🗑️ Clear
       </button>
     </div>
     <div id="coord-debug-status"
-      style="margin-top:8px;font-size:11px;color:var(--c-muted);min-height:14px;text-align:center"></div>
+      style="margin-top:0.5rem;font-size:calc(0.6875rem * var(--text-scale));color:var(--c-muted);min-height:0.875rem;text-align:center"></div>
   </div>
   <div id="fav-panel">
     <div class="fav-panel-header">
@@ -3294,10 +3559,10 @@
 
   <div id="panel">
     <div class="map-tap-panel-header">
-      <div id="panel-title" style="font-weight:bold;font-size:16px"></div>
+      <div id="panel-title" style="font-weight:bold;font-size:calc(1rem * var(--text-scale))"></div>
       <button id="panel-close" type="button" onclick="closePanel()" aria-label="إغلاق" title="إغلاق">×</button>
     </div>
-    <div id="panel-sub" style="font-size:12px;color:var(--c-muted);margin-bottom:12px"></div>
+    <div id="panel-sub" style="font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted);margin-bottom:0.75rem"></div>
     <div id="panel-content"></div>
   </div>
 
@@ -3610,6 +3875,7 @@
         gps_failed: 'Impossible d\'obtenir votre position. Activez le GPS et réessayez.',
         start_moved: '𖦏 Point de départ déplacé',
         location_finding: '𖦏 Recherche de votre position...',
+        location_search_cancelled: 'Recherche de position annulée.',
         location_found: '✅ Position trouvée !',
         location_denied: '🚫 Accès à la position refusé. Veuillez l\'activer dans les paramètres du téléphone.',
         location_unavailable: '📡 Position indisponible. Le GPS fonctionne mieux à l\'extérieur.',
@@ -3630,6 +3896,38 @@
         rfr: 'RFR',
         tgm: 'TGM',
         menu_language: 'Langue',
+        customize_routing: 'Personnaliser les itinéraires',
+        customize_routing_title: 'Personnaliser les itinéraires',
+        customize_help: 'Ces réglages modifient le calcul des itinéraires sur cet appareil.',
+        customize_ui: 'Personnaliser l’interface',
+        customize_ui_title: 'Personnaliser l’interface',
+        customize_ui_help: 'Réglez la taille des éléments et du texte, ou activez le mode sombre.',
+        ui_size: 'Taille de l’interface',
+        ui_size_help: 'Agrandit ou réduit les boutons, panneaux et espaces.',
+        text_size: 'Taille du texte',
+        text_size_help: 'Ajuste le texte sans modifier la taille des panneaux.',
+        dark_mode: 'Mode sombre',
+        dark_mode_help: 'Assombrit les panneaux, champs et surfaces de l’application.',
+        ui_save: 'Enregistrer',
+        ui_reset: 'Valeurs par défaut',
+        ui_close: 'Fermer',
+        setting_walk_access: 'Distance maximale à pied jusqu’au transport (m)',
+        setting_walk_only: 'Distance maximale d’un trajet à pied (m)',
+        setting_walk_speed: 'Vitesse de marche (m/s)',
+        setting_walk_detour: 'Détour estimé des rues (×)',
+        setting_transfer_distance: 'Distance maximale à pied pour un transfert (m)',
+        setting_transfer_time: 'Temps minimum estimé pour un transfert (s)',
+        setting_route_count: 'Nombre d’itinéraires proposés',
+        setting_walk_access_help: 'Distance à parcourir pour rejoindre un arrêt de transport.',
+        setting_walk_only_help: 'Propose un trajet à pied si la distance est inférieure à cette limite.',
+        setting_walk_speed_help: 'Sert à estimer la durée des portions à pied.',
+        setting_walk_detour_help: 'Corrige la distance directe pour tenir compte des rues.',
+        setting_transfer_distance_help: 'Limite la marche entre deux services de transport.',
+        setting_transfer_time_help: 'Temps minimum ajouté à l’estimation d’une correspondance.',
+        setting_route_count_help: 'Nombre maximal d’itinéraires alternatifs affichés.',
+        customize_save: 'Enregistrer',
+        customize_reset: 'Valeurs par défaut',
+        customize_close: 'Fermer',
         menu: 'Menu',
         cancel_route_action: 'Annuler l\'itinéraire',
         compass_reset: 'Réinitialiser la boussole',
@@ -3715,7 +4013,7 @@
         or: 'أو',
         last_recorded_stop: 'آخر محطة',
         bench: 'مقعد',
-        stop: 'محطة',
+        stop: 'موقف',
         finding: 'جاري البحث عن أفضل طريق…',
         to: 'إلى',
         from_location: 'من موقعك',
@@ -3756,6 +4054,7 @@
         gps_failed: 'تعذر الحصول على موقعك. شغّل GPS وحاول مرة أخرى.',
         start_moved: '𖦏 تم تغيير نقطة الانطلاق',
         location_finding: '𖦏 جاري البحث عن موقعك...',
+        location_search_cancelled: 'تم إلغاء البحث عن الموقع.',
         location_found: '✅ تم العثور على الموقع!',
         location_denied: '🚫 تم رفض الوصول إلى الموقع. يرجى تفعيله من إعدادات الهاتف.',
         location_unavailable: '📡 الموقع غير متاح. GPS يعمل أفضل في الخارج.',
@@ -3768,6 +4067,38 @@
         no_selected_mode_route: 'لا يوجد مسار بالوسائل المحددة. فعّل وسيلة نقل أخرى وحاول مجددًا.',
         your_location: 'موقعك',
         menu: 'القائمة',
+        customize_routing: 'تخصيص المسارات',
+        customize_routing_title: 'تخصيص المسارات',
+        customize_help: 'تؤثر هذه الإعدادات على حساب المسارات في هذا الجهاز.',
+        customize_ui: 'تخصيص الواجهة',
+        customize_ui_title: 'تخصيص الواجهة',
+        customize_ui_help: 'غيّر حجم عناصر الواجهة والنص أو فعّل الوضع الداكن.',
+        ui_size: 'حجم الواجهة',
+        ui_size_help: 'يكبّر أو يصغّر الأزرار واللوحات والمسافات.',
+        text_size: 'حجم النص',
+        text_size_help: 'يغيّر حجم النص دون تغيير حجم اللوحات.',
+        dark_mode: 'الوضع الداكن',
+        dark_mode_help: 'يجعل اللوحات والحقول وخلفيات التطبيق داكنة.',
+        ui_save: 'حفظ',
+        ui_reset: 'الإعدادات الافتراضية',
+        ui_close: 'إغلاق',
+        setting_walk_access: 'أقصى مسافة مشي للوصول إلى النقل (م)',
+        setting_walk_only: 'أقصى مسافة لرحلة مشي فقط (م)',
+        setting_walk_speed: 'سرعة المشي (م/ث)',
+        setting_walk_detour: 'معامل التفاف الطرق (×)',
+        setting_transfer_distance: 'أقصى مسافة مشي للتبديل (م)',
+        setting_transfer_time: 'الحد الأدنى لوقت التبديل (ث)',
+        setting_route_count: 'عدد المسارات المقترحة',
+        setting_walk_access_help: 'المسافة التي يمكنك مشيها للوصول إلى محطة النقل.',
+        setting_walk_only_help: 'يعرض مساراً مشياً فقط إذا كانت الرحلة ضمن هذه المسافة.',
+        setting_walk_speed_help: 'تُستخدم لتقدير مدة أجزاء المشي في المسار.',
+        setting_walk_detour_help: 'تعديل المسافة المباشرة لمراعاة مسارات الشوارع.',
+        setting_transfer_distance_help: 'يحدد أقصى مسافة مشي بين وسائل النقل.',
+        setting_transfer_time_help: 'الوقت الأدنى المضاف عند تقدير وقت التبديل.',
+        setting_route_count_help: 'أقصى عدد من المسارات البديلة المعروضة.',
+        customize_save: 'حفظ',
+        customize_reset: 'الإعدادات الافتراضية',
+        customize_close: 'إغلاق',
         saved_locations: 'المواقع المحفوظة',
         list_favorite_places: 'الأماكن المفضلة',
         list_want_to_visit: 'أماكن أريد زيارتها',
@@ -3872,6 +4203,7 @@
         gps_failed: 'Couldn\'t get your location. Turn on GPS and try again.',
         start_moved: '𖦏 Start point moved',
         location_finding: '𖦏 Finding your location...',
+        location_search_cancelled: 'Location search cancelled.',
         location_found: '✅ Location found!',
         location_denied: '🚫 Location access denied. Please enable it in your phone settings.',
         location_unavailable: '📡 Location unavailable. GPS works best outdoors.',
@@ -3891,6 +4223,38 @@
         list_saved_places: 'Saved places',
         list_starred_places: 'Starred places',
         menu_language: 'Language',
+        customize_routing: 'Customize routing',
+        customize_routing_title: 'Customize routing',
+        customize_help: 'These settings change how routes are calculated on this device.',
+        customize_ui: 'Customize UI',
+        customize_ui_title: 'Customize UI',
+        customize_ui_help: 'Adjust interface and text size, or turn on dark mode.',
+        ui_size: 'Interface size',
+        ui_size_help: 'Scales buttons, panels, spacing, and other interface elements.',
+        text_size: 'Text size',
+        text_size_help: 'Changes text size without changing panel dimensions.',
+        dark_mode: 'Dark mode',
+        dark_mode_help: 'Darkens the app panels, fields, and surfaces.',
+        ui_save: 'Save',
+        ui_reset: 'Defaults',
+        ui_close: 'Close',
+        setting_walk_access: 'Maximum walk to transit (m)',
+        setting_walk_only: 'Maximum walking-only trip (m)',
+        setting_walk_speed: 'Walking speed (m/s)',
+        setting_walk_detour: 'Estimated street detour (×)',
+        setting_transfer_distance: 'Maximum transfer walk (m)',
+        setting_transfer_time: 'Minimum transfer time (s)',
+        setting_route_count: 'Number of route options',
+        setting_walk_access_help: 'How far you can walk to reach a transit stop.',
+        setting_walk_only_help: 'Show a walking-only route when the trip is within this distance.',
+        setting_walk_speed_help: 'Used to estimate how long walking parts take.',
+        setting_walk_detour_help: 'Adjusts straight-line distance to account for street paths.',
+        setting_transfer_distance_help: 'Limits how far you walk between transit services.',
+        setting_transfer_time_help: 'Adds this minimum time when estimating a transfer.',
+        setting_route_count_help: 'Maximum number of alternatives shown in the planner.',
+        customize_save: 'Save',
+        customize_reset: 'Defaults',
+        customize_close: 'Close',
         recently_visited: 'Recently visited',
         save_to_list: 'Save to a list',
         save_to_saved_locations: 'Save to saved locations',
@@ -3940,6 +4304,34 @@
         Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match
       );
     }
+    const UI_PREFERENCES_KEY = 'atlas_ui_preferences';
+    function normalizeUiPreferences(prefs = {}) {
+      const bounded = (value, min, max, fallback) => {
+        const number = Number(value);
+        return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+      };
+      return {
+        uiScale: bounded(prefs.uiScale, 0.8, 1.25, 1),
+        textScale: bounded(prefs.textScale, 0.8, 1.4, 1),
+        darkMode: prefs.darkMode === true
+      };
+    }
+    function readUiPreferences() {
+      try { return normalizeUiPreferences(JSON.parse(localStorage.getItem(UI_PREFERENCES_KEY) || '{}')); }
+      catch (_) { return normalizeUiPreferences(); }
+    }
+    function applyUiPreferences(prefs, persist = false) {
+      const normalized = normalizeUiPreferences(prefs);
+      const root = document.documentElement;
+      root.style.setProperty('--ui-scale', String(normalized.uiScale));
+      root.style.setProperty('--text-scale', String(normalized.textScale));
+      root.classList.toggle('dark-mode', normalized.darkMode);
+      applyMapTheme(normalized.darkMode ? 'dark' : 'light');
+      if (persist) {
+        try { localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(normalized)); } catch (_) { }
+      }
+      return normalized;
+    }
     function setLang(lang) {
       LANG = lang;
 
@@ -3963,6 +4355,18 @@
         menuToggle.title = t('menu');
       }
       if (mainMenu) mainMenu.setAttribute('aria-label', t('menu'));
+      const customizeButton = document.getElementById('customize-routing-menu-btn');
+      if (customizeButton) {
+        customizeButton.title = t('customize_routing');
+        customizeButton.setAttribute('aria-label', t('customize_routing'));
+      }
+      const customizeUiButton = document.getElementById('customize-ui-menu-btn');
+      if (customizeUiButton) {
+        customizeUiButton.title = t('customize_ui');
+        customizeUiButton.setAttribute('aria-label', t('customize_ui'));
+      }
+      const darkModeCheckbox = document.getElementById('dark-mode-toggle');
+      if (darkModeCheckbox) darkModeCheckbox.setAttribute('aria-label', t('dark_mode'));
       const languageMenu = document.getElementById('lang-menu');
       if (languageMenu) languageMenu.setAttribute('aria-label', t('menu_language'));
       document.querySelectorAll('[data-menu-label]').forEach(label => {
@@ -4090,7 +4494,7 @@
       const content = document.getElementById('debug-content');
       if (!content) return;
       const div = document.createElement('div');
-      div.style.cssText = 'border-bottom:1px solid rgba(255,255,255,0.1);padding:2px 0';
+      div.style.cssText = 'border-bottom:0.0625rem solid rgba(255,255,255,0.1);padding:0.125rem 0';
       div.innerHTML = `<span style="color:var(--c-muted)">[${new Date().toLocaleTimeString()}]</span> ${msg}`;
       content.appendChild(div);
       while (content.childElementCount > 300) content.firstElementChild.remove();
@@ -4238,7 +4642,7 @@
         building: '#1e2230', buildingTop: '#2a2e3c', buildingOutline: '#3a3a4a',
         siteSchool: '#1e3a3a', siteHospital: '#3a2a3a', siteParking: '#2a2a3a',
         placeLabel: '#b8c8e8', roadLabel: '#9aa8c8', poiLabel: '#a8b8d8', waterLabel: '#7a9ab8', addressLabel: '#8a9ab8',
-        boundary: '#4a4a6a', boundaryDisputed: '#6a4a5a', poiIcon: '#8a9ab8', ferry: '#2a4a7a', aerialway: '#5a5a7a', halo: '#0a0e14', haloLight: 'rgba(10,14,20,0.85)'
+        boundary: '#4a4a6a', boundaryDisputed: '#6a4a5a', poiIcon: '#ffffff', ferry: '#2a4a7a', aerialway: '#5a5a7a', halo: '#0a0e14', haloLight: 'rgba(10,14,20,0.85)'
       } : {
         bg: '#f5f3f0', land: '#f5f3f0', water: '#c8dff0', waterLine: '#88b0d0', ocean: '#b8d0e8',
         forest: '#d4e8c8', park: '#ddeedd', grass: '#e8f0dc', sand: '#f0e8d0', beach: '#f8f0e0', industrial: '#e4e0e8', residential: '#efefef', cemetery: '#e0e0d8', wetland: '#ccddf0', scrub: '#dce8d0',
@@ -4246,7 +4650,7 @@
         building: '#e8e4de', buildingTop: '#f0ece8', buildingOutline: '#d0ccc8',
         siteSchool: '#eaf0e0', siteHospital: '#f0e8e8', siteParking: '#ececec',
         placeLabel: '#333333', roadLabel: '#666666', poiLabel: '#555555', waterLabel: '#4a7a9a', addressLabel: '#888888',
-        boundary: '#bbbbbb', boundaryDisputed: '#cc9999', poiIcon: '#777777', ferry: '#88b0d0', aerialway: '#aaaaaa', halo: '#f5f3f0', haloLight: 'rgba(245,243,240,0.9)'
+        boundary: '#bbbbbb', boundaryDisputed: '#cc9999', poiIcon: '#000000', ferry: '#88b0d0', aerialway: '#aaaaaa', halo: '#f5f3f0', haloLight: 'rgba(245,243,240,0.9)'
       };
 
       const PMTILES_URL = 'pmtiles://' + new URL('./data/pmtiles/tunis.pmtiles', window.location.href).href;
@@ -4424,11 +4828,12 @@
         }
       });
 
-      const spriteAlias = { 'icon-platform': 'icon-bus', 'icon-stop_position': 'icon-bus', 'icon-light_rail': 'icon-rail', 'icon-museum': 'icon-historic', 'icon-park': 'icon-pitch', 'icon-garden': 'icon-pitch' };
+      const spriteAlias = { 'icon-platform': 'icon-bus', 'icon-stop_position': 'icon-bus', 'icon-light_rail': 'icon-rail_light', 'icon-tram': 'icon-rail_light', 'icon-subway': 'icon-rail_metro', 'icon-metro': 'icon-rail_metro', 'icon-museum': 'icon-historic', 'icon-park': 'icon-pitch', 'icon-garden': 'icon-pitch' };
       const poiIconExpr = ['case', ['all', ['has', 'class'], ['!=', ['get', 'class'], '']], ['coalesce', ['get', ['concat', 'icon-', ['get', 'class']], ['literal', spriteAlias]], ['concat', 'icon-', ['get', 'class']]], ['all', ['has', 'kind'], ['!=', ['get', 'kind'], '']], ['coalesce', ['get', ['concat', 'icon-', ['get', 'kind']], ['literal', spriteAlias]], ['concat', 'icon-', ['get', 'kind']]], 'icon-shop'];
+      const hiddenTransitIconExpr = ['in', poiIconExpr, ['literal', ['icon-bus', 'icon-rail', 'icon-rail_metro']]];
 
-      style.layers.push({ id: 'public-transport', type: 'symbol', source: 'omt', 'source-layer': 'public_transport', minzoom: 13, layout: { 'icon-image': poiIconExpr, 'icon-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'text-anchor': 'top', 'text-offset': [0, 0.5] }, paint: { 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
-      style.layers.push({ id: 'pois', type: 'symbol', source: 'omt', 'source-layer': 'pois', minzoom: 14, layout: { 'icon-image': poiIconExpr, 'icon-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.6] }, paint: { 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
+      style.layers.push({ id: 'public-transport', type: 'symbol', source: 'omt', 'source-layer': 'public_transport', minzoom: 13, layout: { 'icon-image': poiIconExpr, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'text-anchor': 'top', 'text-offset': [0, 0.5] }, paint: { 'icon-color': c.poiIcon, 'icon-opacity': ['step', ['zoom'], 0, 15, ['case', hiddenTransitIconExpr, 0, 1]], 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
+      style.layers.push({ id: 'pois', type: 'symbol', source: 'omt', 'source-layer': 'pois', minzoom: 14, layout: { 'icon-image': poiIconExpr, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.6] }, paint: { 'icon-color': c.poiIcon, 'icon-opacity': ['step', ['zoom'], 0, 16, ['case', hiddenTransitIconExpr, 0, 1]], 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
       style.layers.push({ id: 'place-labels', type: 'symbol', source: 'omt', 'source-layer': 'place_labels', layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Bold'], 'text-size': { stops: [[7, 12], [10, 16]] } }, paint: { 'text-color': c.placeLabel, 'text-halo-color': c.halo, 'text-halo-width': 1.5 } });
       style.layers.push({ id: 'street-labels', type: 'symbol', source: 'omt', 'source-layer': 'street_labels', minzoom: 13, layout: { 'symbol-placement': 'line', 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11 }, paint: { 'text-color': c.roadLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
 
@@ -4442,6 +4847,20 @@
       });
 
       return style;
+    }
+
+    let mapThemeRevision = 0;
+    async function applyMapTheme(theme) {
+      const revision = ++mapThemeRevision;
+      if (!map || !map.isStyleLoaded()) return;
+      const themedStyle = await buildStyle(theme);
+      if (revision !== mapThemeRevision || !map || !map.isStyleLoaded()) return;
+      themedStyle.layers.forEach(layer => {
+        if (!layer.paint || !map.getLayer(layer.id)) return;
+        Object.entries(layer.paint).forEach(([property, value]) => {
+          try { map.setPaintProperty(layer.id, property, value); } catch (_) { }
+        });
+      });
     }
 
     // ── CSV PARSER (Handles Comma, Tab, or Semicolon separated files) ─────────
@@ -4495,7 +4914,7 @@
           dbg('✅ Protocol Ready');
         }
 
-        const style = await buildStyle('light');
+        const style = await buildStyle(readUiPreferences().darkMode ? 'dark' : 'light');
         map = new maplibregl.Map({
           container: 'map', style, center: [10.1815, 36.8065], zoom: 13,
           maxBounds: [[10.0000472, 36.6001144], [10.402331, 36.900269]], attributionControl: false, antialias: false, maxTileCacheSize: 20,
@@ -4612,11 +5031,11 @@
                   const id = p.line_id;
                   // Colour-code by branch for quick scanning
                   const branchColors = { A: '#818cf8', B: '#4ade80', C: '#fb923c', D: '#f472b6', E: '#38bdf8' };
-                  const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${branchColors[p.branch] || '#aaa'};margin-right:6px;flex-shrink:0"></span>`;
+                  const dot = `<span style="display:inline-block;width:0.5rem;height:0.5rem;border-radius:50%;background:${branchColors[p.branch] || '#aaa'};margin-right:0.375rem;flex-shrink:0"></span>`;
                   return `
                   <div class="bus-route-item">
                     <input type="checkbox" id="route-${id}" value="${id}" onchange="toggleRoute('${id}')">
-                    <label for="route-${id}" style="display:flex;align-items:center;gap:2px;font-size:12px">
+                    <label for="route-${id}" style="display:flex;align-items:center;gap:0.125rem;font-size:calc(0.75rem * var(--text-scale))">
                       ${dot}${p.name}
                     </label>
                   </div>`;
@@ -5100,7 +5519,7 @@
       pickedCoords.push([lng, lat]);
 
       const el = document.createElement('div');
-      el.style.cssText = `background:#818cf8;color:#fff;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:12px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.4);`;
+      el.style.cssText = `background:#818cf8;color:#fff;border-radius:50%;width:1.5rem;height:1.5rem;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:calc(.75rem * var(--text-scale));border:.125rem solid #fff;box-shadow:0 .125rem .375rem rgba(0,0,0,.4);`;
       el.innerText = num;
 
       const marker = new maplibregl.Marker({ element: el })
@@ -5234,6 +5653,96 @@
         setMainMenuOpen(false);
         window.openRecentPanel();
       };
+      document.getElementById('data-collection-menu-btn').onclick = () => {
+        setMainMenuOpen(false);
+        document.body.classList.add('data-collecting');
+        document.getElementById('data-collection-panel').classList.add('visible');
+        if (watchId === null) requestLocation();
+      };
+      const customizeModal = document.getElementById('customize-modal');
+      const customizeFields = {
+        ACCESS_MAX_M: 'setting-walk-access', WALK_ONLY_MAX_M: 'setting-walk-only',
+        WALK_MPS: 'setting-walk-speed', WALK_DETOUR: 'setting-walk-detour',
+        TRANSFER_MAX_M: 'setting-transfer-distance', TRANSFER_MIN_S: 'setting-transfer-time',
+        MAX_OPTIONS: 'setting-route-count'
+      };
+      function fillCustomizeForm(settings) {
+        for (const [key, id] of Object.entries(customizeFields)) {
+          document.getElementById(id).value = settings[key];
+        }
+      }
+      function closeCustomizeModal() {
+        customizeModal.classList.remove('open');
+        customizeModal.setAttribute('aria-hidden', 'true');
+      }
+      document.getElementById('customize-routing-menu-btn').onclick = () => {
+        setMainMenuOpen(false);
+        fillCustomizeForm(window.getRouteSettings());
+        customizeModal.classList.add('open');
+        customizeModal.setAttribute('aria-hidden', 'false');
+        document.getElementById('setting-walk-access').focus();
+      };
+      document.getElementById('customize-save').onclick = () => {
+        const inputs = Object.values(customizeFields).map(id => document.getElementById(id));
+        if (!inputs.every(input => input.reportValidity())) return;
+        const values = Object.fromEntries(Object.entries(customizeFields).map(([key, id]) =>
+          [key, Number(document.getElementById(id).value)]));
+        if (window.applyRouteSettings(values)) closeCustomizeModal();
+      };
+      document.getElementById('customize-reset').onclick = () => {
+        window.resetRouteSettings();
+        fillCustomizeForm(window.getRouteSettings());
+      };
+      document.getElementById('customize-close').onclick = closeCustomizeModal;
+      customizeModal.addEventListener('click', event => {
+        if (event.target === customizeModal) closeCustomizeModal();
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && customizeModal.classList.contains('open')) closeCustomizeModal();
+      });
+      const customizeUiModal = document.getElementById('customize-ui-modal');
+      const uiSizeRange = document.getElementById('ui-size-range');
+      const textSizeRange = document.getElementById('text-size-range');
+      const darkModeToggle = document.getElementById('dark-mode-toggle');
+      function updateUiPreferenceLabels() {
+        document.getElementById('ui-size-value').textContent = `${uiSizeRange.value}%`;
+        document.getElementById('text-size-value').textContent = `${textSizeRange.value}%`;
+      }
+      function fillUiPreferencesForm(prefs) {
+        uiSizeRange.value = Math.round(prefs.uiScale * 100);
+        textSizeRange.value = Math.round(prefs.textScale * 100);
+        darkModeToggle.checked = prefs.darkMode;
+        updateUiPreferenceLabels();
+      }
+      function closeCustomizeUiModal() {
+        customizeUiModal.classList.remove('open');
+        customizeUiModal.setAttribute('aria-hidden', 'true');
+      }
+      document.getElementById('customize-ui-menu-btn').onclick = () => {
+        setMainMenuOpen(false);
+        fillUiPreferencesForm(readUiPreferences());
+        customizeUiModal.classList.add('open');
+        customizeUiModal.setAttribute('aria-hidden', 'false');
+        uiSizeRange.focus();
+      };
+      uiSizeRange.addEventListener('input', updateUiPreferenceLabels);
+      textSizeRange.addEventListener('input', updateUiPreferenceLabels);
+      document.getElementById('ui-settings-save').onclick = () => {
+        applyUiPreferences({
+          uiScale: Number(uiSizeRange.value) / 100,
+          textScale: Number(textSizeRange.value) / 100,
+          darkMode: darkModeToggle.checked
+        }, true);
+        closeCustomizeUiModal();
+      };
+      document.getElementById('ui-settings-reset').onclick = () => fillUiPreferencesForm(normalizeUiPreferences());
+      document.getElementById('ui-settings-close').onclick = closeCustomizeUiModal;
+      customizeUiModal.addEventListener('click', event => {
+        if (event.target === customizeUiModal) closeCustomizeUiModal();
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && customizeUiModal.classList.contains('open')) closeCustomizeUiModal();
+      });
       document.getElementById('fav-panel-close').onclick = window.closeFavPanel;
       document.getElementById('saved-panel-back').onclick = window.openSavedPanel;
       document.getElementById('saved-new-list-btn').onclick = () => {
@@ -5258,54 +5767,80 @@
         dbg(satelliteVisible ? '🛰️ Satellite ON' : '🗺️ Satellite OFF');
       };
 
-      let userMarker = null; // Variable to keep track of the location marker
-
-      // Geolocation button logic
-      document.getElementById('btn-geolocate').onclick = () => {
-        if (navigator.geolocation) {
-          dbg('📍 Requesting location...');
-          showToast(t('location_finding'));
-          navigator.geolocation.getCurrentPosition(
-            (position) => {
-              const { latitude, longitude } = position.coords;
-              const coords = [longitude, latitude];
-
-              // 1. Fly to the location
-              map.flyTo({ center: coords, zoom: 15 });
-
-              // 2. Add or update the marker
-              if (userMarker) {
-                userMarker.setLngLat(coords);
-              } else {
-                userMarker = new maplibregl.Marker({ color: '#4ade80' })
-                  .setLngLat(coords)
-                  .addTo(map);
-              }
-
-              dbg(`✅ Location found: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
-              showToast(t('location_found'));
-            },
-            (error) => {
-              dbg('❌ Geolocation error: ' + error.message);
-              let msg = 'Could not find your location.';
-
-              // Check specific error codes for better user feedback
-              if (error.code === 1) { // PERMISSION_DENIED
-                msg = t('location_denied');
-              } else if (error.code === 2) { // POSITION_UNAVAILABLE
-                msg = t('location_unavailable');
-              } else if (error.code === 3) { // TIMEOUT
-                msg = t('location_timeout');
-              }
-
-              showToast(msg, true); // 'true' makes it show the error styling
-            },
-            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-          );
-        } else {
-          dbg('❌ Geolocation not supported');
-          showToast(t('device_no_gps'), true);
+      let userMarker = null;
+      let userPositionWatchId = null;
+      let userTrackCoords = [];
+      let userLocationFound = false;
+      const geolocateButton = document.getElementById('btn-geolocate');
+      function stopUserTracking() {
+        if (userPositionWatchId !== null) navigator.geolocation.clearWatch(userPositionWatchId);
+        userPositionWatchId = null;
+        userLocationFound = false;
+        geolocateButton.classList.remove('active');
+        geolocateButton.classList.remove('searching');
+        geolocateButton.setAttribute('aria-pressed', 'false');
+        geolocateButton.setAttribute('aria-busy', 'false');
+        geolocateButton.setAttribute('aria-label', 'My Location');
+        geolocateButton.title = 'My Location';
+      }
+      function updateUserTrack(coords) {
+        userTrackCoords.push(coords);
+        if (userTrackCoords.length > 1500) userTrackCoords.shift();
+        if (userTrackCoords.length < 2) return;
+        const data = {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'LineString', coordinates: userTrackCoords }
+        };
+        let source = map.getSource('user-location-track');
+        if (!source) {
+          map.addSource('user-location-track', { type: 'geojson', data });
+          map.addLayer({
+            id: 'user-location-track-line', type: 'line', source: 'user-location-track',
+            paint: { 'line-color': '#16a34a', 'line-width': 5, 'line-opacity': 0.85 }
+          });
+        } else source.setData(data);
+      }
+      geolocateButton.setAttribute('aria-pressed', 'false');
+      geolocateButton.setAttribute('aria-busy', 'false');
+      geolocateButton.onclick = () => {
+        if (userPositionWatchId !== null) {
+          const wasTracking = userLocationFound;
+          stopUserTracking();
+          dbg(wasTracking ? 'Location tracking stopped' : 'Location search cancelled');
+          if (!wasTracking) showToast(t('location_search_cancelled'));
+          return;
         }
+        if (!navigator.geolocation) { showToast(t('device_no_gps'), true); return; }
+        userTrackCoords = [];
+        userLocationFound = false;
+        geolocateButton.classList.add('active');
+        geolocateButton.classList.add('searching');
+        geolocateButton.setAttribute('aria-pressed', 'true');
+        geolocateButton.setAttribute('aria-busy', 'true');
+        geolocateButton.setAttribute('aria-label', 'Cancel location search');
+        geolocateButton.title = 'Searching for location — click to cancel';
+        showToast(t('location_finding'));
+        userPositionWatchId = navigator.geolocation.watchPosition(position => {
+          const { latitude, longitude } = position.coords;
+          const coords = [longitude, latitude];
+          if (!userLocationFound) {
+            userLocationFound = true;
+            geolocateButton.classList.remove('searching');
+            geolocateButton.setAttribute('aria-busy', 'false');
+            geolocateButton.setAttribute('aria-label', 'Stop location tracking');
+            geolocateButton.title = 'Stop location tracking';
+          }
+          if (userMarker) userMarker.setLngLat(coords);
+          else userMarker = new maplibregl.Marker({ color: '#4ade80' }).setLngLat(coords).addTo(map);
+          updateUserTrack(coords);
+          if (userTrackCoords.length === 1) map.flyTo({ center: coords, zoom: 15 });
+          dbg(`Live location: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+        }, error => {
+          const msg = error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable');
+          stopUserTracking();
+          showToast(msg, true);
+        }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 1000 });
       };
       // ── MAP CLICK LOGIC ──────────────────────────────────────────────────
       map.on('click', e => {
@@ -6329,10 +6864,10 @@
             // Custom HTML element — a small pill with the index number
             const el = document.createElement('div');
             el.style.cssText = `
-              background:${bg}; color:#fff; font-size:9px; font-weight:700;
-              padding:1px 4px; border-radius:4px; white-space:nowrap;
-              border:1px solid rgba(255,255,255,0.5);
-              pointer-events:none; line-height:14px;
+              background:${bg}; color:#fff; font-size:calc(.5625rem * var(--text-scale)); font-weight:700;
+              padding:.0625rem .25rem; border-radius:.25rem; white-space:nowrap;
+              border:.0625rem solid rgba(255,255,255,0.5);
+              pointer-events:none; line-height:.875rem;
             `;
             el.textContent = String(i);
 
@@ -6713,7 +7248,7 @@
         el.innerText = '🏠';
         const marker = new maplibregl.Marker({ element: el })
           .setLngLat([pt.lon, pt.lat])
-          .setPopup(new maplibregl.Popup({ offset: 25, maxWidth: '250px' }).setHTML(pt.text))
+          .setPopup(new maplibregl.Popup({ offset: 25, maxWidth: 'min(90vw, 15.625rem)' }).setHTML(pt.text))
           .addTo(map);
         homeMarkers.push(marker);
       });
@@ -6741,7 +7276,7 @@
         el.innerText = '🚌';
         const marker = new maplibregl.Marker({ element: el })
           .setLngLat([pt.lon, pt.lat])
-          .setPopup(new maplibregl.Popup({ offset: 25, maxWidth: '250px' }).setHTML(pt.text))
+          .setPopup(new maplibregl.Popup({ offset: 25, maxWidth: 'min(90vw, 15.625rem)' }).setHTML(pt.text))
           .addTo(map);
         busMarkers.push(marker);
       });
@@ -6773,8 +7308,8 @@
       'use strict';
       // ── CONFIG (everything you'll want to tune lives here) ──────────────
       const CFG = {
-        USE_TEST_ORIGIN: true,
-        FALLBACK_TO_TEST_ON_GPS_FAIL: true,
+        USE_TEST_ORIGIN: false,
+        FALLBACK_TO_TEST_ON_GPS_FAIL: false,
         // Fixed initial simulation point on the south-west side of Lac de Tunis.
         TEST_ORIGIN: { lat: 36.79255, lon: 10.20078 },
         GPS_TIMEOUT_MS: 5000,
@@ -6796,6 +7331,26 @@
           tgm: { label: 'TGM', icon: '<img src="./emojis/TGM.png" class="mode-icon-img" alt="tgm">', color: '#7c3aed', speed: 5.5, wait: 300 }
         }
       };
+
+      const ROUTE_SETTING_LIMITS = {
+        ACCESS_MAX_M: [100, 10000], WALK_ONLY_MAX_M: [100, 20000],
+        WALK_MPS: [0.5, 2.5], WALK_DETOUR: [1, 2.5],
+        TRANSFER_MAX_M: [50, 3000], TRANSFER_MIN_S: [0, 900], MAX_OPTIONS: [1, 10]
+      };
+      const ROUTE_SETTINGS_KEY = 'atlas_route_settings';
+      function validRouteSettings(values) {
+        const normalized = {};
+        for (const [key, [min, max]] of Object.entries(ROUTE_SETTING_LIMITS)) {
+          const value = Number(values[key]);
+          if (!Number.isFinite(value) || value < min || value > max) return null;
+          normalized[key] = key === 'MAX_OPTIONS' ? Math.round(value) : value;
+        }
+        return normalized;
+      }
+      try {
+        const saved = JSON.parse(localStorage.getItem(ROUTE_SETTINGS_KEY) || '{}');
+        Object.assign(CFG, validRouteSettings(saved) || {});
+      } catch (_) { /* Ignore corrupt or unavailable saved settings. */ }
 
       // ── ARABIC NAMES ────────────────────────────────────────────────────
       // 1) exact dictionary for every known station / terminus (keys are normalised, so case/accents don't matter)
@@ -6964,7 +7519,7 @@
       }
 
       const SRC = {
-        bus: ['19c', '38b', '104', '635', '32b', '33b', '12_return', '12', '28e'].map(id => ({ id, url: `data/bus_data/${id}.geojson` })),
+        bus: ['12', '12_return', '12return', '19c', '20c', '20c_return', '28e', '32', '32b', '33', '33b', '38b', '38c', '51a', '635', '74', '74return', '77', '88', '88_return', '89', '92'].map(id => ({ id, url: `data/bus_data/${id}.geojson` })),
         busStations: 'data/bus_data/major_bus_stations.json',
         metroStations: 'data/TGM_data/tgm_stations.json',
         metro: [1, 2, 3, 4, 5, 6].map(n => ({
@@ -6976,6 +7531,30 @@
         rfr: [{ base: 'RFR A', short: 'A', track: 'data/RFR_data/RFR_A.json', stations: 'data/RFR_data/Linge_A_stations.json' }, { base: 'RFR D', short: 'D', track: 'data/RFR_data/RFR_D.json', stations: 'data/RFR_data/Linge_D_stations.json' }, { base: 'RFR E', short: 'E', track: 'data/RFR_data/RFR_E.json', stations: 'data/RFR_data/Linge_E_stations.json' }],
         tgm: [{ base: 'TGM', short: 'TGM', track: 'data/TGM_data/TGM_track.json', stations: 'data/TGM_data/TGM_track.json' }]
       };
+
+      async function discoverBusRoutes() {
+        const response = await fetch('data/bus_data/', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`Directory listing returned HTTP ${response.status}`);
+        const body = await response.text();
+        let filenames = [];
+        try {
+          const listing = JSON.parse(body);
+          if (Array.isArray(listing)) filenames = listing.map(item => typeof item === 'string' ? item : item.name || item.path || '');
+        } catch (_) {
+          const doc = new DOMParser().parseFromString(body, 'text/html');
+          filenames = [...doc.querySelectorAll('a[href]')].map(link => {
+            try { return decodeURIComponent(new URL(link.href, location.href).pathname.split('/').pop()); }
+            catch (_) { return ''; }
+          });
+        }
+        const ids = [...new Set(filenames.map(name => String(name).split(/[\\/]/).pop())
+          .filter(name => /^[\w-]+\.geojson$/i.test(name))
+          .map(name => name.replace(/\.geojson$/i, '')))];
+        if (!ids.length) throw new Error('The server did not return a bus folder listing');
+        SRC.bus = ids.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+          .map(id => ({ id, url: `data/bus_data/${id}.geojson` }));
+        dbg(`🚌 Discovered ${SRC.bus.length} bus route files from data/bus_data/`);
+      }
 
       const R_EARTH = 6371000, RAD = Math.PI / 180;
       function hav(a, b) {
@@ -7079,11 +7658,11 @@
               else merged.push({ ...p, types: new Set([p.type]) });
             }
             const line = buildLine(coords), entries = [], stops = [];
-            const benchPen = kind => (kind === 'bench' || kind === 'in') ? CFG.BUS_BENCH_PENALTY_S : (CFG.BUS_BOARD_NON_BENCH ? CFG.BUS_BENCH_PENALTY_S + CFG.BUS_NON_BENCH_PENALTY_S : null);
+            const benchPen = (kind, isBoardingPoint) => (kind === 'bench' || isBoardingPoint) ? CFG.BUS_BENCH_PENALTY_S : (CFG.BUS_BOARD_NON_BENCH ? CFG.BUS_BENCH_PENALTY_S + CFG.BUS_NON_BENCH_PENALTY_S : null);
             let seg = 0;
             merged.forEach((p, i) => {
-              const kind = p.types.has('bench') ? 'bench' : p.types.has('in') ? 'in' : 'stop';
-              const stop = { id: `${base}|${i}`, lon: p.lon, lat: p.lat, mode: 'bus', base, short: label, kind, name: `${label} · ${kind} ${p.num ?? i + 1}`, boardPen: benchPen(kind) };
+              const kind = p.types.has('bench') ? 'bench' : 'stop';
+              const stop = { id: `${base}|${i}`, lon: p.lon, lat: p.lat, markerLon: p.lon, markerLat: p.lat, mode: 'bus', base, short: label, kind, markerKind: kind, pointTypes: [...p.types], name: t(kind), boardPen: benchPen(kind, p.types.has('in')) };
               const pr = projectOnLine(line, [p.lon, p.lat], seg, seg + 1500);
               seg = pr.seg;
               stops.push(stop); entries.push({ stop, proj: pr, d: pr.d, t: p.t });
@@ -7101,7 +7680,16 @@
               if (pr.dist > CFG.BUS_STATION_SNAP_M) return;
               const near = entries.find(en => hav([en.stop.lon, en.stop.lat], [st.lon, st.lat]) <= CFG.BUS_STATION_MERGE_M);
               if (near) { Object.assign(near.stop, { kind: 'station', lon: st.lon, lat: st.lat, boardPen: 0 }); withName(near.stop, st); return; }
-              const stop = withName({ id: `${base}|st${j}`, lon: st.lon, lat: st.lat, mode: 'bus', base, short: label, kind: 'station', boardPen: 0 }, st);
+              const benchEntry = entries
+                .filter(en => en.stop.markerKind === 'bench')
+                .map(en => ({ en, distance: hav([en.stop.lon, en.stop.lat], [st.lon, st.lat]) }))
+                .sort((a, b) => a.distance - b.distance)[0];
+              const useBenchMarker = benchEntry && benchEntry.distance <= CFG.BUS_STATION_SNAP_M;
+              const stop = withName({
+                id: `${base}|st${j}`, lon: st.lon, lat: st.lat, markerLon: useBenchMarker ? benchEntry.en.stop.markerLon : st.lon,
+                markerLat: useBenchMarker ? benchEntry.en.stop.markerLat : st.lat, mode: 'bus', base, short: label,
+                kind: 'station', markerKind: useBenchMarker ? 'bench' : 'stop', boardPen: 0
+              }, st);
               const entry = { stop, proj: pr, d: pr.d, t: timeAt(pr.d) };
               let idx = entries.findIndex(en => en.d > pr.d); if (idx < 0) idx = entries.length;
               entries.splice(idx, 0, entry); stops.push(stop);
@@ -7206,6 +7794,11 @@
                 warn.push(`TGM: ${e.message}`);
               }
             })());
+          }
+          try { await discoverBusRoutes(); }
+          catch (e) {
+            dbg(`⚠️ Could not list data/bus_data/: ${e.message}`);
+            warn.push(`Bus route discovery: ${e.message}`);
           }
           SRC.bus.forEach(b => jobs.push(addBus(b)));
           dbg(`⏳ Waiting for ${jobs.length} transit jobs to complete...`);
@@ -7384,7 +7977,7 @@
         });
         const out = [...found.values()];
         const directM = hav(op, dp) * CFG.WALK_DETOUR;
-        if (directM <= CFG.WALK_ONLY_MAX_M) {
+        if (directM <= CFG.WALK_ONLY_MAX_M || enabledTransitModes.size === 0) {
           const o = { legs: [{ type: 'walk', from: op, to: dp, fromName: 'your location', toName: dest.name, meters: directM, sec: directM / CFG.WALK_MPS, coords: [op, dp], refined: false }], ctx };
           finalizeOption(o); out.push(o);
         }
@@ -7480,6 +8073,22 @@
         selectOption(selectedSig, !keepPrevious);
         refineWalks(my);
       }
+
+      window.getRouteSettings = () => Object.fromEntries(
+        Object.keys(ROUTE_SETTING_LIMITS).map(key => [key, CFG[key]])
+      );
+      window.applyRouteSettings = values => {
+        const normalized = validRouteSettings(values);
+        if (!normalized) return false;
+        Object.assign(CFG, normalized);
+        try { localStorage.setItem(ROUTE_SETTINGS_KEY, JSON.stringify(normalized)); } catch (_) { }
+        refreshRoutesForModeSelection();
+        return true;
+      };
+      window.resetRouteSettings = () => {
+        const defaults = { ACCESS_MAX_M: 1800, WALK_ONLY_MAX_M: 2500, WALK_MPS: 1.33, WALK_DETOUR: 1.3, TRANSFER_MAX_M: 400, TRANSFER_MIN_S: 60, MAX_OPTIONS: 4 };
+        return window.applyRouteSettings(defaults);
+      };
 
       const stopPt = en => [en.stop.lon, en.stop.lat];
       function sameShape(a, b) {
@@ -7672,16 +8281,38 @@
         option.legs.forEach((leg, legIndex) => {
           if (leg.type !== 'transit') return;
           const color = CFG.MODES[leg.dl.mode].color;
-          features.push({
-            type: 'Feature',
-            properties: { color, label: leg.a.stop.name, legIndex, endpoint: 'from' },
-            geometry: { type: 'Point', coordinates: [leg.a.stop.lon, leg.a.stop.lat] }
-          });
-          features.push({
-            type: 'Feature',
-            properties: { color, label: leg.b.stop.name, legIndex, endpoint: 'to' },
-            geometry: { type: 'Point', coordinates: [leg.b.stop.lon, leg.b.stop.lat] }
-          });
+          if (leg.dl.mode === 'bus') {
+            const endpoints = [
+              { k: leg.k0, stop: leg.a.stop, endpoint: 'from' },
+              { k: leg.k1, stop: leg.b.stop, endpoint: 'to' }
+            ];
+            for (const { k, stop, endpoint } of endpoints.filter((item, index, all) => all.findIndex(other => other.k === item.k) === index)) {
+              if (!stop) continue;
+              // Where you GET ON ('from') is always drawn as the bench icon (that is where you wait for the bus);
+              // where you GET OFF ('to') is a bench only if it really is a bench, otherwise the stop icon.
+              const physicalKind = stop.markerKind || (stop.pointTypes?.includes('bench') ? 'bench' : stop.kind);
+              const drawAsBench = endpoint === 'from' || physicalKind === 'bench';
+              features.push({
+                type: 'Feature',
+                properties: {
+                  color, label: drawAsBench ? (stop.kind === 'station' && endpoint === 'from' ? stop.name : t('bench')) : stop.kind === 'station' ? stop.name : t('stop'),
+                  legIndex, endpoint, nodeType: 'bus-stop', stopKind: drawAsBench ? 'bench' : 'stop'
+                },
+                geometry: { type: 'Point', coordinates: [stop.markerLon ?? stop.lon, stop.markerLat ?? stop.lat] }
+              });
+            }
+          } else {
+            features.push({
+              type: 'Feature',
+              properties: { color, label: leg.a.stop.name || t('bench'), legIndex, endpoint: 'from', nodeType: 'bus-stop', stopKind: 'bench' },
+              geometry: { type: 'Point', coordinates: [leg.a.stop.lon, leg.a.stop.lat] }
+            });
+            features.push({
+              type: 'Feature',
+              properties: { color, label: leg.b.stop.name || t('stop'), legIndex, endpoint: 'to', nodeType: 'bus-stop', stopKind: 'stop' },
+              geometry: { type: 'Point', coordinates: [leg.b.stop.lon, leg.b.stop.lat] }
+            });
+          }
         });
 
         return features;
@@ -7923,8 +8554,14 @@
       }
 
       async function resolveOrigin() {
-        if (CFG.USE_TEST_ORIGIN) return { ...testOrigin, source: 'test' };
-        return { ...testOrigin, source: 'test (GPS failed)' };
+        if (!navigator.geolocation) throw new Error(t('device_no_gps'));
+        return new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(
+            position => resolve({ lat: position.coords.latitude, lon: position.coords.longitude, source: 'gps' }),
+            error => reject(new Error(error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable'))),
+            { enableHighAccuracy: true, timeout: CFG.GPS_TIMEOUT_MS, maximumAge: 0 }
+          );
+        });
       }
 
       const $ = id => document.getElementById(id);
@@ -8298,7 +8935,7 @@
       <div class="fav-empty">
         <div class="fav-empty-icon">🕘</div>
         <div><b>${t('no_recent_destinations')}</b></div>
-        <div style="margin-top:6px;">${t('no_recent_destinations_hint')}</div>
+        <div style="margin-top:0.375rem;">${t('no_recent_destinations_hint')}</div>
       </div>`;
           return;
         }
@@ -8456,7 +9093,7 @@
       const OR = '<span class="chip-or">or</span>';
       const allLines = l => [l.dl, ...(l.alts || []).map(a => a.dl)];
       const getTowards = (dl) => dl.towards === 'last recorded stop' ? t('last_recorded_stop') : dl.towards;
-      const linesList = l => allLines(l).map(dl => `<b style="color:${CFG.MODES[dl.mode].color}">${esc(lineLabel(dl))}</b>`).join(`<span style="font-size: 11px; font-style: italic; color: var(--c-muted); margin: 0 6px;">${t('or')}</span>`); const lineLabel = dl => {
+      const linesList = l => allLines(l).map(dl => `<b style="color:${CFG.MODES[dl.mode].color}">${esc(lineLabel(dl))}</b>`).join(`<span style="font-size: calc(0.6875rem * var(--text-scale)); font-style: italic; color: var(--c-muted); margin: 0 0.375rem;">${t('or')}</span>`); const lineLabel = dl => {
         // Extract just the number from short codes like "M1", "M2", "A", "D", "E"
         const num = dl.short.replace(/^[A-Z]+/, '');
         if (dl.mode === 'bus') return `${t('bus')} ${num || dl.short}`;
@@ -8557,6 +9194,7 @@
         pendingDest = null; clearCustomMarker();
       }
       function clearTripVisuals() {                                   // wipe a previous route before asking for a new start
+        clearRouteStopMarkers();
         stopRouteSimulation(true);
         runId++; lastDest = null; lastOriginOv = null; lastResolvedOrigin = null; options = [];
         stopSheetAnimation();
@@ -8966,7 +9604,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
             'icon-ignore-placement': true
           }
         });
-        map.addLayer({ id: 'trip-pts-circle', type: 'circle', source: 'trip-pts', paint: { 'circle-radius': 6.5, 'circle-color': '#ffffff', 'circle-stroke-width': 3, 'circle-stroke-color': ['get', 'color'] } });
+        map.addLayer({ id: 'trip-pts-circle', type: 'circle', source: 'trip-pts', filter: ['!=', ['get', 'nodeType'], 'bus-stop'], paint: { 'circle-radius': 6.5, 'circle-color': '#ffffff', 'circle-stroke-width': 3, 'circle-stroke-color': ['get', 'color'] } });
         map.addLayer({ id: 'trip-pts-label', type: 'symbol', source: 'trip-pts', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
         // ── START/END NODE MARKERS ──────────────────────────────────────────
         if (!map.getLayer('trip-start-end-circles')) {
@@ -9006,6 +9644,49 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
           });
         }
       }
+      // Emojis used for bus boarding / alighting points. Change them here.
+      const ROUTE_STOP_EMOJI = '🛑';          // red stop sign
+      let _benchEmoji = null;
+      function routeBenchEmoji() {
+        if (_benchEmoji) return _benchEmoji;
+        // 🪑 needs Android 11+; on older phones it renders as an empty box, so fall back to 💺 (seat)
+        const draw = ch => {
+          try {
+            const cv = document.createElement('canvas'); cv.width = cv.height = 32;
+            const g = cv.getContext('2d'); g.font = '24px sans-serif'; g.textBaseline = 'top'; g.fillText(ch, 2, 2);
+            return cv.toDataURL();
+          } catch (e) { return ''; }
+        };
+        const supported = draw('🪑') !== draw('\u{10FFFF}') && draw('🪑') !== '';
+        return (_benchEmoji = supported ? '🪑' : '💺');
+      }
+      let routeStopMarkers = [];
+      function clearRouteStopMarkers() {
+        routeStopMarkers.forEach(marker => marker.remove());
+        routeStopMarkers = [];
+      }
+      function renderRouteStopMarkers(features) {
+        clearRouteStopMarkers();
+        features.filter(feature => feature.properties.nodeType === 'bus-stop').forEach(feature => {
+          const bench = feature.properties.stopKind === 'bench';
+          const element = document.createElement('div');
+          element.className = `route-stop-map-marker ${bench ? 'bench' : 'stop'}`;
+          element.style.setProperty('--marker-color', feature.properties.color || '#374151');
+          element.setAttribute('role', 'img');
+          element.setAttribute('aria-label', feature.properties.label);
+          if (bench) {
+            // ./emojis/bench.png (a real bench drawing, same folder as bus.png / metro.png); emoji only if the file is missing
+            const img = document.createElement('img');
+            img.src = './emojis/bench.png'; img.alt = ''; img.draggable = false;
+            img.onerror = () => { element.textContent = routeBenchEmoji(); };
+            element.appendChild(img);
+          } else {
+            element.textContent = ROUTE_STOP_EMOJI;
+          }
+          const [lon, lat] = feature.geometry.coordinates;
+          routeStopMarkers.push(new maplibregl.Marker({ element, anchor: 'center' }).setLngLat([lon, lat]).addTo(map));
+        });
+      }
       function drawOption(o, fit) {
         ensureLayers();
         const feats = [], all = [];
@@ -9016,6 +9697,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         const pts = routeStationFeatures(o);
         map.getSource('trip').setData({ type: 'FeatureCollection', features: feats });
         map.getSource('trip-pts').setData({ type: 'FeatureCollection', features: pts });
+        renderRouteStopMarkers(pts);
         bringSimulatedMarkerToTop();
         if (fit && all.length) {
           const b = all.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(all[0], all[0]));
@@ -9079,7 +9761,10 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         openSheet();
         $('trip-title').textContent = `${t('to')} ${dispName(name)}`; $('trip-sub').textContent = '';
         setBody('<div class="trip-msg">Loading transit data…</div>'); let origin;
-        try { origin = originOv || await resolveOrigin(); } catch (e) { return; }
+        try { origin = originOv || await resolveOrigin(); } catch (e) {
+          setBody(`<div class="trip-msg">${esc(String(e.message || e))}</div>`);
+          return;
+        }
         try {
           dbg('🔄 Step 1: Starting loadTransitData...');
           await loadTransitData();
@@ -9277,6 +9962,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
 
     // Initialize everything on load, then render markers once the map is ready
     window.onload = function () {
+      applyUiPreferences(readUiPreferences());
       setLang(LANG);   // Apply saved language + translate the search placeholder
       init();
       // Small timeout ensures the map object is fully initialized before placing markers
