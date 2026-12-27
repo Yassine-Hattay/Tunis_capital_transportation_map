@@ -58,6 +58,14 @@
     if (typeof globalThis === 'undefined') {
       Object.defineProperty(window, 'globalThis', { value: window, writable: true, configurable: true });
     }
+    // Object.fromEntries is missing in older Android System WebViews.
+    if (!Object.fromEntries) {
+      Object.fromEntries = function (entries) {
+        var result = {};
+        for (var i = 0; i < entries.length; i++) result[entries[i][0]] = entries[i][1];
+        return result;
+      };
+    }
   </script>
   <script src="./lib/abort-compat.js"></script>
   <script>
@@ -2441,7 +2449,8 @@
       z-index: 500;
       flex-direction: column;
       gap: 0.1875rem;
-      width: min(15rem, 88vw);
+      width: 15rem;
+      max-width: 88vw;
       padding: 0.5rem;
       box-sizing: border-box;
       background: var(--c-surface);
@@ -2484,6 +2493,11 @@
       justify-content: center;
       font-size: calc(1.125rem * var(--text-scale));
       line-height: 1;
+    }
+
+    .menu-action > span[data-menu-label],
+    #data-collection-menu-btn > span:not(.menu-item-icon) {
+      white-space: nowrap;
     }
 
     #fav-btn .menu-item-icon {
@@ -3756,6 +3770,35 @@
       margin: auto;
       transform: none;
     }
+
+    /* Explicit bounds keep dialogs centered in older Android WebViews where
+       the newer inset shorthand is not supported. */
+    #customize-modal,
+    #customize-ui-modal {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+    }
+
+    #customize-modal.open,
+    #customize-ui-modal.open {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+    }
+
+    #customize-content,
+    #customize-ui-content {
+      width: 100%;
+      max-width: 32rem;
+      max-height: 82vh;
+      box-sizing: border-box;
+    }
   </style>
 </head>
 
@@ -3811,7 +3854,7 @@
   </div>
 
   <div id="customize-modal" aria-hidden="true">
-    <section id="customize-content" role="dialog" aria-modal="true" aria-labelledby="customize-title">
+    <section id="customize-content" role="dialog" aria-modal="true" aria-labelledby="customize-title" tabindex="-1">
       <h3 id="customize-title" data-dialog-label="customize_routing_title">Customize routing</h3>
       <p data-dialog-label="customize_help">These settings change how routes are calculated on this device.</p>
       <label class="customize-field"><span class="customize-field-copy"><span
@@ -4347,39 +4390,20 @@
     }
 
     // ADD THIS UPDATED BLOCK:
-    function fmtStop(stop) {
+    function routeStopIsBench(stop, endpoint) {
+      return !!stop && (endpoint === 'from' || stop.markerKind === 'bench' || stop.kind === 'bench' ||
+        (Array.isArray(stop.pointTypes) && stop.pointTypes.indexOf('bench') >= 0));
+    }
+    function routeStopLabel(stop, endpoint, lon, lat) {
+      const isBench = routeStopIsBench(stop, endpoint);
+      const district = routeDistrictAt(Number(lon), Number(lat));
+      const name = district ? (LANG === 'ar' ? district.ar : district.en) : '';
+      const suffix = t(isBench ? 'bench' : 'stop');
+      return name || suffix;
+    }
+    function fmtStop(stop, endpoint) {
       if (!stop) return '';
-      let name = stop.name;
-
-      // If it's a generic bus stop/bench without a proper station name, resolve location from coords
-      if (stop.kind !== 'station' || (!stop.nameEn && !stop.nameAr)) {
-        let bestDistrict = null;
-        let bestDistrictDist = 400; // Search up to 400m for a district/neighborhood
-        const cosLat = Math.cos(stop.lat * Math.PI / 180);
-
-        // 1. PRIORITIZE: Look for districts, neighborhoods, suburbs, etc.
-        for (const p of _offlinePlaces) {
-          if (!PLACE_CATS.has(_cat(p))) continue; // Skip shops, cafes, etc.
-          const north = (Number(p.la) - stop.lat) * 111320;
-          const east = (Number(p.lo) - stop.lon) * 111320 * cosLat;
-          const meters = Math.hypot(north, east);
-          if (meters < bestDistrictDist) {
-            bestDistrictDist = meters;
-            bestDistrict = p;
-          }
-        }
-
-        if (bestDistrict) {
-          name = placeLabel(bestDistrict);
-        } else {
-          // 2. FALLBACK: If no district is found nearby, use the nearest shop/POI within 150m
-          const nearest = nearestPlaceAt(stop.lat, stop.lon, 150);
-          if (nearest) {
-            name = placeLabel(nearest);
-          }
-        }
-      }
-      return _escS(String(name || '').replace('· bench', ` · ${t('bench')}`).replace('· stop', ` · ${t('stop')}`));
+      return _escS(routeStopLabel(stop, endpoint, _nullish(stop.markerLon, stop.lon), _nullish(stop.markerLat, stop.lat)));
     }
 
     const POI_CATEGORY_CONFIG = {
@@ -4452,7 +4476,11 @@
           .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0]
         : buttons.filter(button => button.getBoundingClientRect().right > viewport.right + 1)
           .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0];
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      if (target) {
+        const delta = side === 'left' ? -Math.max(120, tabs.clientWidth * 0.8) : Math.max(120, tabs.clientWidth * 0.8);
+        tabs.scrollLeft += delta;
+        updatePOIScrollArrows();
+      }
     }
 
     // ── Debounced POI marker refresh ─────────────────────────────
@@ -5057,6 +5085,8 @@
       const root = document.documentElement;
       root.style.setProperty('--ui-scale', String(normalized.uiScale));
       root.style.setProperty('--text-scale', String(normalized.textScale));
+      const baseFont = Math.max(14, Math.min(18, 13 + window.innerWidth * 0.005));
+      root.style.fontSize = Math.max(11, Math.min(22, baseFont * normalized.uiScale)) + 'px';
       root.classList.toggle('dark-mode', normalized.darkMode);
       applyMapTheme(normalized.darkMode ? 'dark' : 'light');
       if (persist) {
@@ -5295,7 +5325,8 @@
     // labels in the collision order, so where both exist the places.json label wins and the tile label is
     // hidden; places that are not in places.json keep their tile label.
     const PLACE_LABEL_SKIP_CATS = new Set(['stop_position', 'platform']);      // transit stops have their own layers
-    const PLACE_LABEL_MIN_ZOOM = 18.5;
+    const PLACE_LABEL_MIN_ZOOM = 16;
+    const FALLBACK_PLACE_LABEL_MIN_ZOOM = 16;
     const DISTRICT_LABEL_MIN_ZOOM = 10;
     // Arabic places.json labels can otherwise sit beside an English basemap label at high zoom.
     // Hide basemap POI text in Arabic mode; keep the basemap labels in French and English.
@@ -5601,6 +5632,13 @@
         }
       });
 
+      // Keep rail tracks below road and bridge surfaces. Adding these at the
+      // end of the style made them cover crossings in both renderers.
+      const railLayers = style.layers.splice(style.layers.length - 2, 2);
+      let roadLayerIndex = style.layers.findIndex(layer => layer.id === 'bridges' || layer.id.indexOf('streets-') === 0);
+      if (roadLayerIndex < 0) roadLayerIndex = style.layers.length;
+      style.layers.splice(roadLayerIndex, 0, ...railLayers);
+
       // Basemap POI layers provide labels only. Place icons are rendered exclusively
       // by custom-place-sprite-icons from each places.json record's `sprite` field.
       style.layers.push({ id: 'public-transport', type: 'symbol', source: 'omt', 'source-layer': 'public_transport', minzoom: PLACE_LABEL_MIN_ZOOM, layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'text-anchor': 'top', 'text-offset': [0, 0.5] }, paint: { 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
@@ -5738,7 +5776,7 @@
         const mapOptions = {
           container: 'map', style, center: [10.1815, 36.8065], zoom: 13,
           maxZoom: 22,
-          placeLabelMinZoom: PLACE_LABEL_MIN_ZOOM,
+          placeLabelMinZoom: FALLBACK_PLACE_LABEL_MIN_ZOOM,
           maxBounds: [[9.9002871, 36.6377205], [10.4160749, 37.113771]], attributionControl: false, antialias: false, maxTileCacheSize: 20,
           failIfMajorPerformanceCaveat: false
         };
@@ -6512,6 +6550,22 @@
         if (watchId === null) requestLocation();
       };
       const customizeModal = document.getElementById('customize-modal');
+      function showCenteredSettings(modal, content) {
+        modal.style.position = 'fixed';
+        modal.style.top = modal.style.right = modal.style.bottom = modal.style.left = '0';
+        modal.style.width = modal.style.height = '100%';
+        modal.style.display = 'flex';
+        modal.style.alignItems = 'center';
+        modal.style.justifyContent = 'center';
+        modal.style.boxSizing = 'border-box';
+        modal.style.zIndex = '2200';
+        content.style.position = 'relative';
+        content.style.width = '100%';
+        content.style.maxWidth = '32rem';
+        content.style.maxHeight = 'calc(100% - 2rem)';
+        content.style.overflowY = 'auto';
+        content.style.boxSizing = 'border-box';
+      }
       const customizeFields = {
         ACCESS_MAX_M: 'setting-walk-access', WALK_ONLY_MAX_M: 'setting-walk-only',
         WALK_MPS: 'setting-walk-speed', WALK_DETOUR: 'setting-walk-detour',
@@ -6525,14 +6579,16 @@
       }
       function closeCustomizeModal() {
         customizeModal.classList.remove('open');
+        customizeModal.style.display = 'none';
         customizeModal.setAttribute('aria-hidden', 'true');
       }
       document.getElementById('customize-routing-menu-btn').onclick = () => {
         setMainMenuOpen(false);
         fillCustomizeForm(window.getRouteSettings());
+        showCenteredSettings(customizeModal, document.getElementById('customize-content'));
         customizeModal.classList.add('open');
         customizeModal.setAttribute('aria-hidden', 'false');
-        document.getElementById('setting-walk-access').focus();
+        document.getElementById('customize-content').focus();
       };
       document.getElementById('customize-save').onclick = () => {
         const inputs = Object.values(customizeFields).map(id => document.getElementById(id));
@@ -6568,11 +6624,13 @@
       }
       function closeCustomizeUiModal() {
         customizeUiModal.classList.remove('open');
+        customizeUiModal.style.display = 'none';
         customizeUiModal.setAttribute('aria-hidden', 'true');
       }
       document.getElementById('customize-ui-menu-btn').onclick = () => {
         setMainMenuOpen(false);
         fillUiPreferencesForm(readUiPreferences());
+        showCenteredSettings(customizeUiModal, document.getElementById('customize-ui-content'));
         customizeUiModal.classList.add('open');
         customizeUiModal.setAttribute('aria-hidden', 'false');
         uiSizeRange.focus();
@@ -7008,6 +7066,28 @@
     // The normal name-based results are still appended underneath, so nothing that used to match disappears.
     let _distAliases = null;                       // alias → district / governorate entry
     let _districtLabelData = null;
+    let _routeDistricts = [];
+    function routeDistrictAt(lon, lat) {
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+      for (const district of _routeDistricts) {
+        if (district.parts.some(part => _inPoly(part, lon, lat))) return district;
+      }
+      return null;
+    }
+    async function loadRouteDistricts() {
+      try {
+        const response = await fetch('./data/district_boundaries_2.json');
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const fc = await response.json();
+        _routeDistricts = fc.features.filter(f => f.geometry && f.properties).map(f => {
+          const geometry = f.geometry, polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+          const parts = (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon')
+            ? polygons.map(rings => ({ rings, bbox: _bbox(rings[0]) })) : [];
+          return { en: f.properties.adm4_name || f.properties.adm3_name || '', ar: f.properties.adm4_name1 || f.properties.adm4_name || f.properties.adm3_name || '', parts };
+        }).filter(d => d.parts.length && (d.en || d.ar));
+        dbg(`🧭 Loaded ${_routeDistricts.length} route naming districts`);
+      } catch (e) { dbg('⚠️ route districts not loaded: ' + e.message); }
+    }
     function ensureDistrictLabels() {
       if (!map || !poiMapReady || !_districtLabelData) return;
       const id = 'district-label-points';
@@ -7249,6 +7329,7 @@
           if (i < _offlinePlaces.length) setTimeout(() => warmSearchIndex(i), 16);
         })();
         loadDistricts();            // district polygons for "hotel marsa" style searches (loads in the background)
+        loadRouteDistricts();       // exact admin-4 polygons for routing stop and bench labels
       } catch (e) { dbg('❌ Search load failed'); }
       const input = document.getElementById('search-input'), resultsEl = document.getElementById('search-results');
 
@@ -9177,12 +9258,11 @@
               if (!stop) continue;
               // Where you GET ON ('from') is always drawn as the bench icon (that is where you wait for the bus);
               // where you GET OFF ('to') is a bench only if it really is a bench, otherwise the stop icon.
-              const physicalKind = stop.markerKind || (_optional(stop.pointTypes, 'includes') && stop.pointTypes.includes('bench') ? 'bench' : stop.kind);
-              const drawAsBench = endpoint === 'from' || physicalKind === 'bench';
+              const drawAsBench = routeStopIsBench(stop, endpoint);
               features.push({
                 type: 'Feature',
                 properties: {
-                  color, label: drawAsBench ? (stop.kind === 'station' && endpoint === 'from' ? stop.name : t('bench')) : stop.kind === 'station' ? stop.name : t('stop'),
+                  color, label: routeStopLabel(stop, endpoint, _nullish(stop.markerLon, stop.lon), _nullish(stop.markerLat, stop.lat)),
                   legIndex, endpoint, nodeType: 'bus-stop', stopKind: drawAsBench ? 'bench' : 'stop'
                 },
                 geometry: { type: 'Point', coordinates: [_nullish(stop.markerLon, stop.lon), _nullish(stop.markerLat, stop.lat)] }
@@ -9191,12 +9271,12 @@
           } else {
             features.push({
               type: 'Feature',
-              properties: { color, label: leg.a.stop.name || t('bench'), legIndex, endpoint: 'from', nodeType: 'bus-stop', stopKind: 'bench' },
+              properties: { color, label: routeStopLabel(leg.a.stop, 'from', leg.a.stop.lon, leg.a.stop.lat), legIndex, endpoint: 'from', nodeType: 'bus-stop', stopKind: 'bench' },
               geometry: { type: 'Point', coordinates: [leg.a.stop.lon, leg.a.stop.lat] }
             });
             features.push({
               type: 'Feature',
-              properties: { color, label: leg.b.stop.name || t('stop'), legIndex, endpoint: 'to', nodeType: 'bus-stop', stopKind: 'stop' },
+              properties: { color, label: routeStopLabel(leg.b.stop, 'to', leg.b.stop.lon, leg.b.stop.lat), legIndex, endpoint: 'to', nodeType: 'bus-stop', stopKind: 'stop' },
               geometry: { type: 'Point', coordinates: [leg.b.stop.lon, leg.b.stop.lat] }
             });
           }
@@ -10235,10 +10315,10 @@
         const firstLeg = sel0.legs[0];
         let currentStep = t('walking_only');
         if (_optional(firstLeg, 'type') === 'walk') {
-          const nextPlace = firstLeg.toStop ? fmtStop(firstLeg.toStop) : esc(dispName(firstLeg.toName)); currentStep = t('collapsed_walk_step', { place: nextPlace });
+          const nextPlace = firstLeg.toStop ? fmtStop(firstLeg.toStop, 'to') : esc(dispName(firstLeg.toName)); currentStep = t('collapsed_walk_step', { place: nextPlace });
         } else if (firstLeg) {
-          const isBench = firstLeg.a.stop.kind === 'bench';
-          const stationName = fmtStop(firstLeg.a.stop);
+          const isBench = routeStopIsBench(firstLeg.a.stop, 'from');
+          const stationName = fmtStop(firstLeg.a.stop, 'from');
           // If it's a bench, prepend "bus bench in" (translated for AR/FR/EN)
           const stationLabel = isBench
             ? (LANG === 'ar' ? `مقعد الحافلة في ${stationName}` : LANG === 'fr' ? `l'arrêt (banc) à ${stationName}` : `bus bench in ${stationName}`)
@@ -10292,16 +10372,16 @@
             : `${i === 0 ? `<b class="tag">${t('best')}</b> ` : ''}${t('walking_only')} · ${fmtDist(o.legs[0].meters)}`;
 
           const steps = sel ? `<div class="trip-steps">${o.legs.map((l, legIndex) => l.type === 'walk'
-            ? `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">🚶</span><div>${fmtMin(l.sec)} ${t('walk')}<br><small>${t('to')} <b><bdi>${l.toStop ? fmtStop(l.toStop) : esc(dispName(l.toName))}</bdi></b></small></div></div>`
+            ? `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">🚶</span><div>${fmtMin(l.sec)} ${t('walk')}<br><small>${t('to')} <b><bdi>${l.toStop ? fmtStop(l.toStop, 'to') : esc(dispName(l.toName))}</bdi></b></small></div></div>`
             : (() => {
-              const isBenchA = l.a.stop.kind === 'bench';
-              const isBenchB = l.b.stop.kind === 'bench';
+              const isBenchA = routeStopIsBench(l.a.stop, 'from');
+              const isBenchB = routeStopIsBench(l.b.stop, 'to');
               // Dynamic prefixes for boarding and alighting based on bench vs station
               const preA = isBenchA ? (LANG === 'ar' ? 'من مقعد محطة الحافلة في' : LANG === 'fr' ? "au banc à" : 'at bus bench in') : (LANG === 'ar' ? 'في' : LANG === 'fr' ? 'à' : 'at');
               const preB = isBenchB ? (LANG === 'ar' ? 'انزل من مقعد محطة الحافلة في' : LANG === 'fr' ? "descendez au banc à" : 'get off at bus bench in') : (LANG === 'ar' ? 'انزل في' : LANG === 'fr' ? 'descendez à' : 'get off at');
-              return `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">${CFG.MODES[l.dl.mode].icon}</span><div><small>${preA} <b><bdi>${fmtStop(l.a.stop)}</bdi></b> ${t('board')}<br>
+              return `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">${CFG.MODES[l.dl.mode].icon}</span><div><small>${preA} <b><bdi>${fmtStop(l.a.stop, 'from')}</bdi></b> ${t('board')}<br>
 ${linesList(l)}<br>
-${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
+${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
             })()
           ).join('')}</div>` : '';
 
@@ -10409,12 +10489,12 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         let currentStep = t('walking_only');
         if (displayPart.kind === 'walk') {
           const target = leg.type === 'walk'
-            ? (leg.toStop ? fmtStop(leg.toStop) : esc(dispName(leg.toName || option.ctx.dest.name))) : fmtStop(leg.a.stop);
+            ? (leg.toStop ? fmtStop(leg.toStop, 'to') : esc(dispName(leg.toName || option.ctx.dest.name))) : fmtStop(leg.a.stop, 'from');
           currentStep = t('collapsed_walk_step', { place: target });
         } else if (leg.type === 'transit') {
           currentStep = t('collapsed_ride_step', {
             line: esc(lineLabel(leg.dl)),
-            station: fmtStop(leg.b.stop)
+            station: fmtStop(leg.b.stop, 'to')
           });
         }
         const currentStepMode = displayPart.kind === 'transit' && leg.type === 'transit' && CFG.MODES[_optional(leg.dl, 'mode')]
@@ -10665,6 +10745,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
       }
 
       async function calculateTripTo(lat, lon, name, originOv) {          // originOv = a typed starting point; omit it to start from the current position
+        await loadRouteDistricts();
         stopRouteSimulation(true);
         if (!originOv && CFG.USE_TEST_ORIGIN) {
           // Every new simulated trip begins at the fixed south-of-Lac test location.

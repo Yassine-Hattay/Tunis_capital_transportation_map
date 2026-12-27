@@ -129,7 +129,7 @@
     // Keep the offline Canvas renderer on the same expanded v4 coverage as index.html.
     this.limits=Bounds.convert(opts.maxBounds||[[9.9002871,36.6377205],[10.4160749,37.113771]]);
     this.placeLabelMinZoom=typeof opts.placeLabelMinZoom==='number'?opts.placeLabelMinZoom:21;
-    this.offlinePlacesMinZoom=Math.max(14,this.placeLabelMinZoom-2.5);
+    this.offlinePlacesMinZoom=this.placeLabelMinZoom;
     this.events={}; this.sources={}; this.layers=[]; this.markers=[]; this.images={}; this.cache={}; this.pending={}; this.hits=[]; this.ready=false;
     this.el.innerHTML=''; this.el.style.touchAction='none';
     this.canvas=document.createElement('canvas'); this.canvas.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none';
