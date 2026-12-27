@@ -5,13 +5,85 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self' https: file: data: gap: https://ssl.gstatic.com; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; worker-src 'self' blob:; img-src 'self' data: blob: file: https:; connect-src 'self' https://localhost https://localhost:* http://localhost http://localhost:* https://*; font-src 'self' data: https:;">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0f1117" />
   <title>Atlas — Offline Maps</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="./lib/maplibre-gl.css" />
-  <script src="./lib/maplibre-gl.js"></script>
+  <script>
+    // BOOT GUARD — plain ES5 on purpose, so it still runs on old Android System WebViews that cannot parse the app.
+    // It turns a silent white screen into a visible message (what failed, and which WebView version this phone has).
+    (function () {
+      var m = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
+      var chrome = m ? parseInt(m[1], 10) : 0;
+      window.__atlasWebViewVersion = chrome;
+      function show(text) {
+        try {
+          var box = document.getElementById('atlas-boot-error');
+          if (!box) {
+            box = document.createElement('div');
+            box.id = 'atlas-boot-error';
+            box.setAttribute('style', 'position:fixed;left:0;right:0;top:0;z-index:2147483647;max-height:60%;overflow:auto;' +
+              'background:#7f1d1d;color:#fff;font:12px/1.4 monospace;padding:10px 12px;white-space:pre-wrap;word-break:break-word');
+            box.onclick = function () { box.style.display = 'none'; };
+            (document.body || document.documentElement).appendChild(box);
+          }
+          box.style.display = 'block';
+          box.textContent += (box.textContent ? '\n\n' : 'ATLAS STARTUP PROBLEM (tap to hide)\nWebView: Chrome ' + chrome + '\n') + text;
+        } catch (e) { }
+      }
+      window.atlasShowBootError = show;
+      window.atlasHideBootError = function () { var b = document.getElementById('atlas-boot-error'); if (b) b.style.display = 'none'; };
+      window.addEventListener('error', function (e) {
+        if (window.__atlasMapLoaded) return;
+        var where = e.filename ? ('\n   at ' + String(e.filename).split('/').slice(-2).join('/') + ':' + e.lineno + ':' + e.colno) : '';
+        show((e.message || 'error') + where);
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        if (window.__atlasMapLoaded) return;
+        show('Promise: ' + (e.reason && (e.reason.message || e.reason)));
+      });
+      // Does this WebView understand the syntax the app is written in (async/await, object spread = Chrome 60+)?
+      try { new Function('async function a(){await 1}var o={a:1};var p={...o};'); }
+      catch (e) {
+        window.__atlasOldWebView = true;
+        show('This phone\'s Android System WebView (Chrome ' + chrome + ') is too old for this app (needs Chrome 60 or newer).\n' +
+          'Update "Android System WebView" and "Google Chrome" in the Play Store, then reopen the app.');
+      }
+    })();
+  </script>
+  <script>
+    // Chrome versions before 71 do not expose globalThis. MapLibre needs it.
+    if (typeof globalThis === 'undefined') {
+      Object.defineProperty(window, 'globalThis', { value: window, writable: true, configurable: true });
+    }
+  </script>
+  <script src="./lib/abort-compat.js"></script>
+  <script>
+    // Prevent fatal SyntaxError on API 26 (Chrome 58)
+    // Object spread (...) requires Chrome 60+. If missing, skip MapLibre entirely.
+    (function () {
+      var supportsModernJS = false;
+      try {
+        new Function('({...{}})');
+        supportsModernJS = true;
+      } catch (e) { }
+
+      if (supportsModernJS) {
+        // Modern browser: safe to load MapLibre GL
+        var s = document.createElement('script');
+        s.src = 'lib/maplibre-gl.js';
+        document.head.appendChild(s);
+      } else {
+        // Old browser (API 26): skip MapLibre. 
+        // The app's existing logic will detect it's missing and trigger the 2D canvas fallback.
+        console.warn('[Atlas] Modern JS not supported, using 2D canvas fallback.');
+      }
+    })();
+  </script>
   <script src="./lib/pmtiles.js"></script>
+  <script src="./lib/canvas-map.js"></script>
   <style>
     :root {
       --c-bg: #f5f3f0;
@@ -57,7 +129,9 @@
       color: var(--c-text);
     }
 
-    body { font-size: calc(1rem * var(--text-scale)); }
+    body {
+      font-size: calc(1rem * var(--text-scale));
+    }
 
     /* No blue tap flash and no text-selection tint on buttons, panels or anything else you press */
     *,
@@ -569,6 +643,12 @@
       display: block;
     }
 
+    .route-stop-map-marker svg {
+      width: 1.875rem;
+      height: 1.875rem;
+      display: block;
+    }
+
     #map-controls {
       position: fixed;
       right: 0.75rem;
@@ -597,17 +677,23 @@
       height: 1rem;
     }
 
-@keyframes geolocate-search-pulse {
-  50% { opacity: .35; transform: scale(.9); }
-}
+    @keyframes geolocate-search-pulse {
+      50% {
+        opacity: .35;
+        transform: scale(.9);
+      }
+    }
 
-#btn-geolocate.searching {
-  animation: geolocate-search-pulse .9s ease-in-out infinite;
-}
+    #btn-geolocate.searching {
+      animation: geolocate-search-pulse .9s ease-in-out infinite;
+    }
 
-@media (prefers-reduced-motion: reduce) {
-  #btn-geolocate.searching { animation: none; outline: 0.1875rem solid var(--c-accent2); }
-}
+    @media (prefers-reduced-motion: reduce) {
+      #btn-geolocate.searching {
+        animation: none;
+        outline: 0.1875rem solid var(--c-accent2);
+      }
+    }
 
     #map-controls #btn-compass svg {
       width: 1.3125rem;
@@ -1247,45 +1333,249 @@
       color: white;
     }
 
-    #customize-modal { display: none; position: fixed; inset: 0; z-index: 1100; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .65); }
-    #customize-modal.open { display: flex; }
-    #customize-content { width: min(28.75rem, 100%); max-height: min(82vh, 45rem); overflow: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.75rem; padding: 1.125rem; border-radius: var(--r); background: var(--c-surface); color: var(--c-text); box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28); }
-    #customize-ui-modal { display: none; position: fixed; inset: 0; z-index: 1100; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .65); }
-    #customize-ui-modal.open { display: flex; }
-    #customize-ui-content { width: min(28.75rem, 100%); max-height: min(82vh, 45rem); overflow: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.75rem; padding: 1.125rem; border-radius: var(--r); background: var(--c-surface); color: var(--c-text); box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28); }
-    #customize-content h3, #customize-content p,
-    #customize-ui-content h3, #customize-ui-content p { margin: 0; }
-    #customize-content p, #customize-ui-content p { color: var(--c-muted); font-size: calc(0.75rem * var(--text-scale)); }
-    .customize-field { display: grid; grid-template-columns: 1fr 6.875rem; align-items: center; gap: 0.625rem; font-size: calc(0.8125rem * var(--text-scale)); }
-    .customize-field-copy { display: block; }
-    .customize-field-copy small { display: block; margin-top: 0.1875rem; color: var(--c-muted); font-size: calc(0.6875rem * var(--text-scale)); line-height: 1.35; }
-    .customize-field input { width: 100%; min-height: 2.375rem; box-sizing: border-box; padding: 0.375rem 0.5rem; border: 0.0625rem solid var(--c-border); border-radius: 0.4375rem; background: var(--c-bg); color: var(--c-text); font: inherit; }
-    .customize-actions { display: flex; gap: 0.5rem; margin-top: 0.25rem; }
-    .customize-actions button { flex: 1; min-height: 2.625rem; border: 0; border-radius: 0.5rem; color: white; font: inherit; font-weight: 700; cursor: pointer; }
-    #customize-save { background: var(--c-accent); }
-    #customize-reset { background: #16a34a; color: #fff; }
-    #customize-close { background: #dc2626; color: #fff; }
-    .ui-setting { display: grid; gap: 0.4rem; padding: 0.75rem 0; border-bottom: 0.0625rem solid var(--c-border); }
-    .ui-setting-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
-    .ui-setting-head output { color: var(--c-accent2); font-weight: 700; }
-    .ui-setting small { color: var(--c-muted); font-size: calc(0.6875rem * var(--text-scale)); line-height: 1.4; }
-    .ui-setting input[type="range"] { width: 100%; accent-color: var(--c-accent2); }
-    .ui-setting-toggle { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
-    .ui-setting-copy { display: block; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-    .ui-setting-toggle input { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; margin: 0.125rem 0 0; accent-color: var(--c-accent2); }
-    #ui-settings-save { background: var(--c-accent2); color: #fff; }
-    #ui-settings-reset { background: #16a34a; color: #fff; }
-    #ui-settings-close { background: #dc2626; color: #fff; }
+    #customize-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 1100;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      background: rgba(0, 0, 0, .65);
+    }
 
-    html.dark-mode .maplibregl-popup-content { background: var(--c-surface); color: var(--c-text); }
-    html.dark-mode .maplibregl-popup-tip { border-top-color: var(--c-surface); border-bottom-color: var(--c-surface); }
-    html.dark-mode .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--c-surface); }
-    html.dark-mode .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--c-surface); }
-    html.dark-mode .maplibregl-popup-close-button { color: var(--c-text); }
-    html.dark-mode input, html.dark-mode select, html.dark-mode textarea { color-scheme: dark; }
-    html.dark-mode .dc-btn:disabled { background: #374151; color: #9ca3af; }
-    html.dark-mode .chip-start { color: #86efac; }
-    html.dark-mode .chip-end { color: #fca5a5; }
+    #customize-modal.open {
+      display: flex;
+    }
+
+    #customize-content {
+      width: min(28.75rem, 100%);
+      max-height: min(82vh, 45rem);
+      overflow: auto;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1.125rem;
+      border-radius: var(--r);
+      background: var(--c-surface);
+      color: var(--c-text);
+      box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28);
+    }
+
+    #customize-ui-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 1100;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      background: rgba(0, 0, 0, .65);
+    }
+
+    #customize-ui-modal.open {
+      display: flex;
+    }
+
+    #customize-ui-content {
+      width: min(28.75rem, 100%);
+      max-height: min(82vh, 45rem);
+      overflow: auto;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1.125rem;
+      border-radius: var(--r);
+      background: var(--c-surface);
+      color: var(--c-text);
+      box-shadow: 0 0.75rem 2.25rem rgba(0, 0, 0, .28);
+    }
+
+    #customize-content h3,
+    #customize-content p,
+    #customize-ui-content h3,
+    #customize-ui-content p {
+      margin: 0;
+    }
+
+    #customize-content p,
+    #customize-ui-content p {
+      color: var(--c-muted);
+      font-size: calc(0.75rem * var(--text-scale));
+    }
+
+    .customize-field {
+      display: grid;
+      grid-template-columns: 1fr 6.875rem;
+      align-items: center;
+      gap: 0.625rem;
+      font-size: calc(0.8125rem * var(--text-scale));
+    }
+
+    .customize-field-copy {
+      display: block;
+    }
+
+    .customize-field-copy small {
+      display: block;
+      margin-top: 0.1875rem;
+      color: var(--c-muted);
+      font-size: calc(0.6875rem * var(--text-scale));
+      line-height: 1.35;
+    }
+
+    .customize-field input {
+      width: 100%;
+      min-height: 2.375rem;
+      box-sizing: border-box;
+      padding: 0.375rem 0.5rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.4375rem;
+      background: var(--c-bg);
+      color: var(--c-text);
+      font: inherit;
+    }
+
+    .customize-actions {
+      display: flex;
+      gap: 0.5rem;
+      margin-top: 0.25rem;
+    }
+
+    .customize-actions button {
+      flex: 1;
+      min-height: 2.625rem;
+      border: 0;
+      border-radius: 0.5rem;
+      color: white;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    #customize-save {
+      background: var(--c-accent);
+    }
+
+    #customize-reset {
+      background: #16a34a;
+      color: #fff;
+    }
+
+    #customize-close {
+      background: #dc2626;
+      color: #fff;
+    }
+
+    .ui-setting {
+      display: grid;
+      gap: 0.4rem;
+      padding: 0.75rem 0;
+      border-bottom: 0.0625rem solid var(--c-border);
+    }
+
+    .ui-setting-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .ui-setting-head output {
+      color: var(--c-accent2);
+      font-weight: 700;
+    }
+
+    .ui-setting small {
+      color: var(--c-muted);
+      font-size: calc(0.6875rem * var(--text-scale));
+      line-height: 1.4;
+    }
+
+    .ui-setting input[type="range"] {
+      width: 100%;
+      accent-color: var(--c-accent2);
+    }
+
+    .ui-setting-toggle {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .ui-setting-copy {
+      display: block;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .ui-setting-toggle input {
+      flex: 0 0 auto;
+      width: 1.25rem;
+      height: 1.25rem;
+      margin: 0.125rem 0 0;
+      accent-color: var(--c-accent2);
+    }
+
+    #ui-settings-save {
+      background: var(--c-accent2);
+      color: #fff;
+    }
+
+    #ui-settings-reset {
+      background: #16a34a;
+      color: #fff;
+    }
+
+    #ui-settings-close {
+      background: #dc2626;
+      color: #fff;
+    }
+
+    html.dark-mode .maplibregl-popup-content {
+      background: var(--c-surface);
+      color: var(--c-text);
+    }
+
+    html.dark-mode .maplibregl-popup-tip {
+      border-top-color: var(--c-surface);
+      border-bottom-color: var(--c-surface);
+    }
+
+    html.dark-mode .maplibregl-popup-anchor-left .maplibregl-popup-tip {
+      border-right-color: var(--c-surface);
+    }
+
+    html.dark-mode .maplibregl-popup-anchor-right .maplibregl-popup-tip {
+      border-left-color: var(--c-surface);
+    }
+
+    html.dark-mode .maplibregl-popup-close-button {
+      color: var(--c-text);
+    }
+
+    html.dark-mode input,
+    html.dark-mode select,
+    html.dark-mode textarea {
+      color-scheme: dark;
+    }
+
+    html.dark-mode .dc-btn:disabled {
+      background: #374151;
+      color: #9ca3af;
+    }
+
+    html.dark-mode .chip-start {
+      color: #86efac;
+    }
+
+    html.dark-mode .chip-end {
+      color: #fca5a5;
+    }
 
     /* ── Interactive Decision Tree UI ──────────────────────────────────────── */
     .tree-container {
@@ -2970,7 +3260,9 @@
 
     /* Responsive sizing for the complete app UI. Rem based dimensions scale
        with the fluid root size; viewport units keep panels within short screens. */
-    #map { height: 100dvh; }
+    #map {
+      height: 100dvh;
+    }
 
     #search-results,
     #origin-results {
@@ -3058,21 +3350,411 @@
     }
 
     @media (max-height: 34rem) and (orientation: landscape) {
-      :root { --ui-base-font: clamp(12px, 2.8vh, 16px); font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px); }
-      #topbar { gap: 0.375rem; }
+      :root {
+        --ui-base-font: clamp(12px, 2.8vh, 16px);
+        font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px);
+      }
+
+      #topbar {
+        gap: 0.375rem;
+      }
+
       #poi-category-strip,
-      #poi-category-tabs { height: clamp(1.75rem, 7vh, 2.125rem); }
-      #trip-sheet { max-height: 84dvh; }
-      #map-controls .icon-btn { width: clamp(2.125rem, 8vh, 2.625rem); height: clamp(2.125rem, 8vh, 2.625rem); }
+      #poi-category-tabs {
+        height: clamp(1.75rem, 7vh, 2.125rem);
+      }
+
+      #trip-sheet {
+        max-height: 84dvh;
+      }
+
+      #map-controls .icon-btn {
+        width: clamp(2.125rem, 8vh, 2.625rem);
+        height: clamp(2.125rem, 8vh, 2.625rem);
+      }
     }
 
     @media (max-width: 22rem) {
-      :root { --ui-base-font: 14px; font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px); }
-      #search-wrap { min-width: 0; }
-      #search-box { padding-inline: 0.5rem; }
-      .customize-field { grid-template-columns: minmax(0, 1fr) minmax(5rem, 6rem); }
-      .customize-actions { flex-wrap: wrap; }
-      .customize-actions button { min-width: 5.5rem; }
+      :root {
+        --ui-base-font: 14px;
+        font-size: clamp(10px, calc(var(--ui-base-font) * var(--ui-scale)), 20px);
+      }
+
+      #search-wrap {
+        min-width: 0;
+      }
+
+      #search-box {
+        padding-inline: 0.5rem;
+      }
+
+      .customize-field {
+        grid-template-columns: minmax(0, 1fr) minmax(5rem, 6rem);
+      }
+
+      .customize-actions {
+        flex-wrap: wrap;
+      }
+
+      .customize-actions button {
+        min-width: 5.5rem;
+      }
+    }
+
+    /* Older Android System WebView versions do not support clamp(), min(),
+       max(), or dynamic viewport units. Keep the same layout with fixed/rem
+       and vh fallbacks on those devices. */
+    @supports not (width: clamp(1px, 2vw, 3px)) {
+      :root {
+        --ui-edge: 0.75rem;
+        --ui-gap: 0.5rem;
+        --search-height: 3rem;
+        --poi-strip-height: 2.25rem;
+        --app-top: 0.75rem;
+        --ui-base-font: 16px;
+        font-size: 16px;
+      }
+
+      #map {
+        height: 100vh;
+      }
+
+      #topbar {
+        top: 0.75rem;
+        left: 0.75rem;
+        right: 0.75rem;
+        gap: 0.5rem;
+      }
+
+      #search-wrap {
+        width: 100%;
+        min-width: 0;
+        max-width: 32rem;
+      }
+
+      #search-box {
+        min-height: 3rem;
+      }
+
+      #poi-category-strip,
+      #poi-category-tabs {
+        height: 2.25rem;
+      }
+
+      #search-results,
+      #origin-results {
+        max-height: calc(100vh - 10rem);
+      }
+
+      #map-controls {
+        right: 0.75rem;
+        bottom: 0.75rem;
+        gap: 0.5rem;
+      }
+
+      #map-controls .icon-btn {
+        width: 2.75rem;
+        height: 2.75rem;
+        border-radius: 0.75rem;
+      }
+
+      #routing-panel {
+        left: 0.75rem;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        max-height: 56vh;
+        padding: 0.875rem;
+      }
+
+      #trip-sheet {
+        max-height: 70vh;
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
+      }
+
+      #main-menu {
+        max-height: 82vh;
+      }
+
+      #customize-content,
+      #customize-ui-content {
+        width: 100%;
+        max-width: 32rem;
+        max-height: 90vh;
+        padding: 1rem;
+      }
+
+      #debug-panel {
+        top: 4.25rem;
+        left: 0.75rem;
+        right: 0.75rem;
+        max-height: 32vh;
+      }
+
+      @media (max-height: 34rem) and (orientation: landscape) {
+        :root {
+          --ui-base-font: 14px;
+          font-size: 14px;
+        }
+
+        #poi-category-strip,
+        #poi-category-tabs {
+          height: 1.875rem;
+        }
+
+        #trip-sheet {
+          max-height: 84vh;
+        }
+
+        #map-controls .icon-btn {
+          width: 2.25rem;
+          height: 2.25rem;
+        }
+      }
+    }
+
+    /* Keep the sheet inside the viewport on older WebViews as well. */
+    #map {
+      top: 0;
+      bottom: 0;
+      height: auto;
+    }
+
+    #trip-sheet {
+      box-sizing: border-box;
+      bottom: 0;
+      max-height: 70vh;
+      max-height: calc(var(--app-viewport-height, 100vh) * .7);
+      max-height: min(70vh, 44rem);
+      max-height: min(calc(var(--app-viewport-height, 100vh) * .7), 44rem);
+      overflow: hidden;
+    }
+
+    #trip-list {
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    #trip-head,
+    #trip-sort-control,
+    #trip-mode-filters {
+      flex-shrink: 0;
+    }
+
+    #trip-sheet {
+      max-height: 44vh;
+      max-height: calc(var(--app-viewport-height, 100vh) * .44);
+      padding-top: 0.35rem;
+    }
+
+    #trip-sheet.collapsed #trip-sort-control {
+      display: none;
+    }
+
+    @media (orientation: landscape) and (max-height: 34rem) {
+      #trip-sheet {
+        max-height: calc(var(--app-viewport-height, 100vh) * .52);
+      }
+    }
+
+    #trip-sheet.open {
+      max-height: 22vh;
+      max-height: calc(var(--app-viewport-height, 100vh) * .22);
+      padding-top: .25rem;
+      padding-bottom: calc(.4rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    #trip-sheet:not(.expanded) #trip-sub,
+    #trip-sheet:not(.expanded) #trip-sort-control,
+    #trip-sheet:not(.expanded) #trip-mode-filters {
+      display: none;
+    }
+
+    #trip-sheet.expanded {
+      max-height: calc(var(--app-viewport-height, 100vh) * .34);
+    }
+
+    #trip-sheet.open.collapsed {
+      height: auto !important;
+      max-height: 64px;
+      padding: .25rem .65rem calc(.3rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    #trip-sheet.open.collapsed #trip-list,
+    #trip-sheet.open.collapsed #trip-sub,
+    #trip-sheet.open.collapsed #trip-sort-control,
+    #trip-sheet.open.collapsed #trip-mode-filters {
+      display: none;
+    }
+
+    #trip-sheet.open.collapsed #trip-mini {
+      display: block;
+    }
+
+    #trip-sheet.open.collapsed #trip-handle {
+      margin: .1rem auto;
+    }
+
+    #trip-sheet.open.collapsed #trip-title,
+    #trip-sheet.open.collapsed #trip-mini {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #trip-sheet.open.collapsed #trip-head>div:first-child {
+      min-width: 0;
+      flex: 1;
+    }
+
+    #trip-sheet.open.collapsed #trip-actions {
+      flex: none;
+    }
+
+    #trip-sheet.collapsed #trip-mini {
+      margin: .1rem 0;
+    }
+
+    #trip-sheet.collapsed #trip-title {
+      font-size: calc(.85rem * var(--text-scale));
+    }
+
+    #trip-sheet #trip-handle {
+      margin-bottom: .2rem;
+    }
+
+    #trip-sheet #trip-close {
+      width: 2.5rem;
+      height: 2.5rem;
+    }
+
+    #trip-sheet #trip-list {
+      flex: 1 1 auto;
+    }
+
+    /* Route UI uses screen pixels, independent of map zoom. */
+    #trip-sheet.open {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      max-height: 180px;
+      max-height: min(180px, 35vh);
+    }
+
+    #trip-sheet.open.collapsed {
+      max-height: 58px;
+      padding: 2px 8px calc(2px + env(safe-area-inset-bottom, 0px));
+      bottom: 0 !important;
+    }
+
+    #trip-sheet.open.expanded {
+      max-height: 180px;
+      max-height: min(180px, 35vh);
+    }
+
+    #trip-sheet.open.collapsed #trip-head {
+      align-items: center;
+    }
+
+    #trip-sheet.open.collapsed #trip-title {
+      font-size: 13px;
+      line-height: 16px;
+    }
+
+    #trip-sheet.open.collapsed #trip-mini {
+      font-size: 11px;
+      line-height: 14px;
+    }
+
+    /* WebView text autosizing must not resize the sheet as map scale changes. */
+    html,
+    body,
+    #trip-sheet {
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+    }
+
+    #trip-sheet.open.expanded {
+      height: var(--trip-expanded-height, 190px) !important;
+      max-height: var(--trip-expanded-height, 190px);
+      overflow: hidden;
+    }
+
+    #trip-sheet.open.collapsed {
+      height: 72px !important;
+      max-height: 72px;
+      box-sizing: border-box;
+    }
+
+    #trip-sheet.open.expanded #trip-list {
+      flex: 1 1 0;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    /* Lock the app viewport. Only the expanded route sheet may scroll. */
+    html,
+    body {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #trip-sheet.open {
+      overscroll-behavior: contain;
+    }
+
+    #trip-sheet.open.expanded {
+      height: var(--trip-expanded-height, 280px) !important;
+      max-height: var(--trip-expanded-height, 280px);
+      overflow: hidden;
+    }
+
+    #trip-sheet.open.expanded #trip-list {
+      flex: 1 1 0;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+    }
+
+    #trip-sheet.open.collapsed {
+      touch-action: manipulation;
+    }
+
+    #route-cancel-modal.open {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      box-sizing: border-box;
+    }
+
+    #route-cancel-modal.open .route-cancel-dialog {
+      position: relative;
+      top: auto;
+      left: auto;
+      margin: auto;
+      transform: none;
     }
   </style>
 </head>
@@ -3120,7 +3802,8 @@
   <div id="save-modal">
     <div id="save-modal-content">
       <h3>✅ Route Saved!</h3>
-      <p style="margin:0;font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted)">Copy the GeoJSON below or share it:</p>
+      <p style="margin:0;font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted)">Copy the GeoJSON below or
+        share it:</p>
       <textarea id="save-modal-textarea" readonly></textarea>
       <button class="btn-copy" onclick="copyModalContent()">📋 Copy to Clipboard</button>
       <button class="btn-close" onclick="closeSaveModal()">✖ Close</button>
@@ -3131,13 +3814,36 @@
     <section id="customize-content" role="dialog" aria-modal="true" aria-labelledby="customize-title">
       <h3 id="customize-title" data-dialog-label="customize_routing_title">Customize routing</h3>
       <p data-dialog-label="customize_help">These settings change how routes are calculated on this device.</p>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_access">Maximum walk to transit (m)</span><small data-dialog-label="setting_walk_access_help">How far you can walk to reach a transit stop.</small></span><input id="setting-walk-access" type="number" min="100" max="10000" step="50"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_only">Maximum walking-only trip (m)</span><small data-dialog-label="setting_walk_only_help">Show a walking-only route when the trip is within this distance.</small></span><input id="setting-walk-only" type="number" min="100" max="20000" step="100"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_speed">Walking speed (m/s)</span><small data-dialog-label="setting_walk_speed_help">Used to estimate how long walking parts take.</small></span><input id="setting-walk-speed" type="number" min="0.5" max="2.5" step="0.05"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_walk_detour">Estimated street detour (×)</span><small data-dialog-label="setting_walk_detour_help">Adjusts straight-line distance to account for street paths.</small></span><input id="setting-walk-detour" type="number" min="1" max="2.5" step="0.05"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_transfer_distance">Maximum transfer walk (m)</span><small data-dialog-label="setting_transfer_distance_help">Limits how far you walk between transit services.</small></span><input id="setting-transfer-distance" type="number" min="50" max="3000" step="50"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_transfer_time">Minimum transfer time (s)</span><small data-dialog-label="setting_transfer_time_help">Adds this minimum time when estimating a transfer.</small></span><input id="setting-transfer-time" type="number" min="0" max="900" step="15"></label>
-      <label class="customize-field"><span class="customize-field-copy"><span data-dialog-label="setting_route_count">Number of route options</span><small data-dialog-label="setting_route_count_help">Maximum number of alternatives shown in the planner.</small></span><input id="setting-route-count" type="number" min="1" max="10" step="1"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_walk_access">Maximum walk to transit (m)</span><small
+            data-dialog-label="setting_walk_access_help">How far you can walk to reach a transit
+            stop.</small></span><input id="setting-walk-access" type="number" min="100" max="10000" step="50"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_walk_only">Maximum walking-only trip (m)</span><small
+            data-dialog-label="setting_walk_only_help">Show a walking-only route when the trip is within this
+            distance.</small></span><input id="setting-walk-only" type="number" min="100" max="20000"
+          step="100"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_walk_speed">Walking speed (m/s)</span><small
+            data-dialog-label="setting_walk_speed_help">Used to estimate how long walking parts
+            take.</small></span><input id="setting-walk-speed" type="number" min="0.5" max="2.5" step="0.05"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_walk_detour">Estimated street detour (×)</span><small
+            data-dialog-label="setting_walk_detour_help">Adjusts straight-line distance to account for street
+            paths.</small></span><input id="setting-walk-detour" type="number" min="1" max="2.5" step="0.05"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_transfer_distance">Maximum transfer walk (m)</span><small
+            data-dialog-label="setting_transfer_distance_help">Limits how far you walk between transit
+            services.</small></span><input id="setting-transfer-distance" type="number" min="50" max="3000"
+          step="50"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_transfer_time">Minimum transfer time (s)</span><small
+            data-dialog-label="setting_transfer_time_help">Adds this minimum time when estimating a
+            transfer.</small></span><input id="setting-transfer-time" type="number" min="0" max="900" step="15"></label>
+      <label class="customize-field"><span class="customize-field-copy"><span
+            data-dialog-label="setting_route_count">Number of route options</span><small
+            data-dialog-label="setting_route_count_help">Maximum number of alternatives shown in the
+            planner.</small></span><input id="setting-route-count" type="number" min="1" max="10" step="1"></label>
       <div class="customize-actions">
         <button id="customize-save" type="button" data-dialog-label="customize_save">Save</button>
         <button id="customize-reset" type="button" data-dialog-label="customize_reset">Defaults</button>
@@ -3151,17 +3857,20 @@
       <h3 id="customize-ui-title" data-dialog-label="customize_ui_title">Customize UI</h3>
       <p data-dialog-label="customize_ui_help">Adjust interface and text size, or turn on dark mode.</p>
       <label class="ui-setting" for="ui-size-range">
-        <span class="ui-setting-head"><span data-dialog-label="ui_size">Interface size</span><output id="ui-size-value" for="ui-size-range">100%</output></span>
+        <span class="ui-setting-head"><span data-dialog-label="ui_size">Interface size</span><output id="ui-size-value"
+            for="ui-size-range">100%</output></span>
         <input id="ui-size-range" type="range" min="80" max="125" step="5" value="100">
         <small data-dialog-label="ui_size_help">Scales buttons, panels, spacing, and other interface elements.</small>
       </label>
       <label class="ui-setting" for="text-size-range">
-        <span class="ui-setting-head"><span data-dialog-label="text_size">Text size</span><output id="text-size-value" for="text-size-range">100%</output></span>
+        <span class="ui-setting-head"><span data-dialog-label="text_size">Text size</span><output id="text-size-value"
+            for="text-size-range">100%</output></span>
         <input id="text-size-range" type="range" min="80" max="140" step="5" value="100">
         <small data-dialog-label="text_size_help">Changes text size without changing panel dimensions.</small>
       </label>
       <label class="ui-setting ui-setting-toggle">
-        <span class="ui-setting-copy"><span data-dialog-label="dark_mode">Dark mode</span><br><small data-dialog-label="dark_mode_help">Darkens the app panels, fields, and surfaces.</small></span>
+        <span class="ui-setting-copy"><span data-dialog-label="dark_mode">Dark mode</span><br><small
+            data-dialog-label="dark_mode_help">Darkens the app panels, fields, and surfaces.</small></span>
         <input id="dark-mode-toggle" type="checkbox" aria-label="Dark mode">
       </label>
       <div class="customize-actions">
@@ -3196,8 +3905,10 @@
       <button id="dc-btn-follow" class="dc-btn" style="background: var(--c-accent2); color: white;"
         onclick="toggleFollowMode()">🎯 Follow</button>
     </div>
-    <div id="navigator-ui" style="margin-top: 0.5rem; padding: 0.75rem; background: var(--c-bg); border-radius: 0.5rem;">
-      <div id="nav-info" style="font-size: calc(0.75rem * var(--text-scale)); margin-bottom: 0.5rem; font-weight: 600;">Loading primary route...</div>
+    <div id="navigator-ui"
+      style="margin-top: 0.5rem; padding: 0.75rem; background: var(--c-bg); border-radius: 0.5rem;">
+      <div id="nav-info" style="font-size: calc(0.75rem * var(--text-scale)); margin-bottom: 0.5rem; font-weight: 600;">
+        Loading primary route...</div>
     </div>
     <div class="dc-info" id="dc-info-text">Waiting for GPS signal...</div>
   </div>
@@ -3221,7 +3932,8 @@
           <span class="menu-item-icon" aria-hidden="true">📍</span>
           <span>Data collection</span>
         </button>
-        <button id="customize-routing-menu-btn" class="menu-action" type="button" role="menuitem" title="Customize routing">
+        <button id="customize-routing-menu-btn" class="menu-action" type="button" role="menuitem"
+          title="Customize routing">
           <span class="menu-item-icon" aria-hidden="true">⚙️</span>
           <span data-menu-label="customize_routing">Customize routing</span>
         </button>
@@ -3343,7 +4055,6 @@
 
     <button class="icon-btn" id="btn-picker" title="Coordinate Picker">📌</button>
 
-    <button class="icon-btn" id="btn-satellite" title="Satellite View">🛰️</button>
   </div>
   <div id="debug-panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
@@ -3364,8 +4075,10 @@
   </div>
   <div id="routing-panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
-        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🗺️ Route</span><button onclick="toggleRoutingPanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🗺️ Route</span><button
+        onclick="toggleRoutingPanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button>
+    </div>
 
     <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:0.5rem;align-items:center;margin-bottom:0.75rem">
       <input id="from-input" class="route-input" type="text" placeholder="From: lat,lng" readonly
@@ -3384,20 +4097,26 @@
         style="flex:1;padding:0.625rem;background:var(--c-warn);border:none;border-radius:0.5rem;color:#ffffff;font-weight:600;font-size:calc(0.8125rem * var(--text-scale));cursor:pointer">🚶
         Walk</button>
     </div>
-    <div id="route-result" style="text-align:center;font-size:calc(0.8125rem * var(--text-scale));color:var(--c-muted);min-height:1.25rem"></div>
+    <div id="route-result"
+      style="text-align:center;font-size:calc(0.8125rem * var(--text-scale));color:var(--c-muted);min-height:1.25rem">
+    </div>
   </div>
   <div id="bus-panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
-        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚌 Bus Routes</span><button onclick="toggleBusPanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚌 Bus Routes</span><button
+        onclick="toggleBusPanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button>
+    </div>
     <div id="bus-route-list" style="max-height: 18.75rem; overflow-y: auto;">
       <!-- Checkboxes will be injected here -->
     </div>
   </div>
   <div id="Ligne-panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem"><span
-        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚆 Ligne / Metro</span><button onclick="toggleLignePanel()"
-        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button></div>
+        style="font-weight:600;font-size:calc(0.875rem * var(--text-scale))">🚆 Ligne / Metro</span><button
+        onclick="toggleLignePanel()"
+        style="background:none;border:none;color:var(--c-muted);font-size:calc(1.25rem * var(--text-scale));cursor:pointer">×</button>
+    </div>
     <div id="Ligne-route-list" style="max-height: 18.75rem; overflow-y: auto;">
       <!-- Checkboxes will be injected here -->
     </div>
@@ -3453,7 +4172,8 @@
       </button>
     </div>
     <div id="coord-debug-status"
-      style="margin-top:0.5rem;font-size:calc(0.6875rem * var(--text-scale));color:var(--c-muted);min-height:0.875rem;text-align:center"></div>
+      style="margin-top:0.5rem;font-size:calc(0.6875rem * var(--text-scale));color:var(--c-muted);min-height:0.875rem;text-align:center">
+    </div>
   </div>
   <div id="fav-panel">
     <div class="fav-panel-header">
@@ -3562,11 +4282,26 @@
       <div id="panel-title" style="font-weight:bold;font-size:calc(1rem * var(--text-scale))"></div>
       <button id="panel-close" type="button" onclick="closePanel()" aria-label="إغلاق" title="إغلاق">×</button>
     </div>
-    <div id="panel-sub" style="font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted);margin-bottom:0.75rem"></div>
+    <div id="panel-sub" style="font-size:calc(0.75rem * var(--text-scale));color:var(--c-muted);margin-bottom:0.75rem">
+    </div>
     <div id="panel-content"></div>
   </div>
 
   <script>
+    // Keep the page compatible with older Android System WebView releases.
+    const _optional = (value, key) => value == null ? undefined : value[key];
+    const _nullish = (value, fallback) => value === null || value === undefined ? fallback : value;
+    // Use the actual WebView height when dynamic viewport units are unavailable.
+    function updateAppViewportHeight() {
+      const height = window.innerHeight || document.documentElement.clientHeight;
+      if (height) {
+        document.documentElement.style.setProperty('--app-viewport-height', height + 'px');
+        document.documentElement.style.setProperty('--trip-expanded-height', Math.min(420, Math.round(height * .58)) + 'px');
+      }
+    }
+    updateAppViewportHeight();
+    window.addEventListener('resize', updateAppViewportHeight);
+    window.addEventListener('orientationchange', updateAppViewportHeight);
     // ── GLOBALS ──────────────────────────────────────────────────────────────
     let map = null;
     let _protocolAdded = false;
@@ -3578,15 +4313,15 @@
     // The older na / nl / n fields are kept only as fallbacks for legacy records.
     const _placeName = value => typeof value === 'string' ? value.trim() : '';
     function placeArabicName(p) {
-      return _placeName(p?.ar) ||
-        [p?.na, p?.n, p?.nl].map(_placeName).find(name => /[\u0600-\u06FF]/.test(name)) || '';
+      return _placeName(_optional(p, 'ar')) ||
+        [_optional(p, 'na'), _optional(p, 'n'), _optional(p, 'nl')].map(_placeName).find(name => /[\u0600-\u06FF]/.test(name)) || '';
     }
-    const _legacyLatinName = p => [p?.nl, p?.n].map(_placeName).find(name => /[A-Za-z\u00C0-\u024F]/.test(name)) || '';
+    const _legacyLatinName = p => [_optional(p, 'nl'), _optional(p, 'n')].map(_placeName).find(name => /[A-Za-z\u00C0-\u024F]/.test(name)) || '';
     function placeFrenchName(p) {
-      return _placeName(p?.fr) || _legacyLatinName(p);
+      return _placeName(_optional(p, 'fr')) || _legacyLatinName(p);
     }
     function placeEnglishName(p) {
-      return _placeName(p?.en) || _legacyLatinName(p);
+      return _placeName(_optional(p, 'en')) || _legacyLatinName(p);
     }
     function placeLabel(p) {
       const arabic = placeArabicName(p);
@@ -3665,8 +4400,7 @@
         const saved = JSON.parse(localStorage.getItem(RECENT_DESTINATIONS_KEY) || '[]');
         if (!Array.isArray(saved)) return [];
         return saved.filter(item => item && Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lon)))
-          .map(item => ({
-            ...item,
+          .map(item => Object.assign({}, item, {
             lat: Number(item.lat),
             lon: Number(item.lon),
             name: String(item.name || '').trim(),
@@ -3686,9 +4420,9 @@
       );
       const destination = {
         lat, lon,
-        name: label || samePlace?.name || `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
-        nameAr: samePlace?.nameAr || (LANG === 'ar' ? label : ''),
-        nameEn: samePlace?.nameEn || (LANG === 'en' ? label : ''),
+        name: label || _optional(samePlace, 'name') || `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
+        nameAr: _optional(samePlace, 'nameAr') || (LANG === 'ar' ? label : ''),
+        nameEn: _optional(samePlace, 'nameEn') || (LANG === 'en' ? label : ''),
         routedAt: Date.now()
       };
       const updated = [destination, ...getRecentDestinations().filter(item =>
@@ -3732,7 +4466,7 @@
 
 
     function refreshPOIMarkers() {
-      if (DEV_UI) dbg(`🔍 POI Debug: places=${_offlinePlaces?.length}, selected=[${[...selectedPOICategories].join(',')}], mapReady=${poiMapReady}`);
+      if (DEV_UI) dbg(`🔍 POI Debug: places=${_optional(_offlinePlaces, 'length')}, selected=[${[...selectedPOICategories].join(',')}], mapReady=${poiMapReady}`);
 
       if (!map || !poiMapReady) {
         return;
@@ -3741,7 +4475,7 @@
       poiMapMarkers.forEach(marker => marker.remove());
       poiMapMarkers = [];
 
-      if (!selectedPOICategories.size || !_offlinePlaces?.length) {
+      if (!selectedPOICategories.size || !_optional(_offlinePlaces, 'length')) {
         return;
       }
 
@@ -3816,8 +4550,6 @@
     let pickedMarkers = [];
     let clickMarker = null; // Tracks the click-to-coordinates marker
     const PMTILES_PATH = '/data/pmtiles/tunis.pmtiles';
-    const SAT_PMTILES_PATH = '/data/pmtiles/satellite_tunis.pmtiles';
-    let satelliteVisible = false;
 
     // Dev UI (data collection, debug, layer toggles). Off by default.
     // Set to true to show the "Start route simulation" button again (the simulation code itself is untouched).
@@ -4299,7 +5031,7 @@
     // Translate UI labels from the dictionaries above; no external translator is required.
     function t(key, params = {}) {
       const dictionary = T[LANG] || T.en || {};
-      const value = dictionary[key] ?? (T.en && T.en[key]) ?? key;
+      const value = _nullish(dictionary[key], _nullish(T.en && T.en[key], key));
       return String(value).replace(/\{([^}]+)\}/g, (match, name) =>
         Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match
       );
@@ -4445,7 +5177,8 @@
       }
       schedulePOIMarkerRefresh(100);
       if (typeof window.refreshMapTapPanel === 'function') window.refreshMapTapPanel();
-      if (oi && document.getElementById('origin-here')?.classList.contains('active')) oi.value = '𖦏 ' + t('current_location');
+      const originHereButton = document.getElementById('origin-here');
+      if (oi && originHereButton && originHereButton.classList.contains('active')) oi.value = '𖦏 ' + t('current_location');
       const rs = document.getElementById('search-results');
       if (rs && rs.classList.contains('open') && input) input.dispatchEvent(new Event('input'));
       const originResults = document.getElementById('origin-results');
@@ -4487,7 +5220,7 @@
     function dbg(msg) {
       // Production: no console spam and no DOM writes (dbg is called from hot paths).
       if (!DEV_UI) {
-        if (typeof msg === 'string' && /^(❌|⚠️)/.test(msg)) console.warn('[Atlas]', msg);
+        if (typeof msg === 'string' && /^(❌|⚠️)/.test(msg)) console.warn('[Atlas] ' + msg);
         return;
       }
       console.log('[Atlas]', msg);
@@ -4502,17 +5235,14 @@
     }
 
     // ── PMTILES RANGE FETCH POLYFILL (STABLE, MULTI-FILE) ──────────────────────
-    // Caches each .pmtiles file separately, keyed by its own URL, so the
-    // vector basemap (tunis.pmtiles) and the satellite raster
-    // (satellite_tunis.pmtiles) can both be cached side by side without
-    // overwriting each other.
+      // Cache the local vector PMTiles archive separately by URL.
     const _fileCaches = {};
     const _fetchPromises = {};
     const _origFetch = window.fetch;
     window.fetch = async function (input, init) {
-      const url = typeof input === 'string' ? input : (input?.url || String(input));
+      const url = typeof input === 'string' ? input : (_optional(input, 'url') || String(input));
       let range = null;
-      if (init?.headers) {
+      if (_optional(init, 'headers')) {
         if (typeof init.headers.get === 'function') range = init.headers.get('Range');
         else range = init.headers['Range'] || init.headers['range'];
       }
@@ -4565,10 +5295,11 @@
     // labels in the collision order, so where both exist the places.json label wins and the tile label is
     // hidden; places that are not in places.json keep their tile label.
     const PLACE_LABEL_SKIP_CATS = new Set(['stop_position', 'platform']);      // transit stops have their own layers
-    const PLACE_LABEL_MIN_ZOOM = 14;
-    // If you ever see a place labelled twice (tile name + places.json name), set this to true: the tile POI texts are
-    // then hidden completely and only places.json labels are shown for POIs.
-    const HIDE_TILE_POI_LABELS = false;
+    const PLACE_LABEL_MIN_ZOOM = 18.5;
+    const DISTRICT_LABEL_MIN_ZOOM = 10;
+    // Arabic places.json labels can otherwise sit beside an English basemap label at high zoom.
+    // Hide basemap POI text in Arabic mode; keep the basemap labels in French and English.
+    const HIDE_TILE_POI_LABELS_IN_ARABIC = true;
     function placeNameFor(p, lang) {
       const t = v => (typeof v === 'string' ? v.trim() : '');
       if (lang === 'ar') return t(p.ar) || t(p.na) || t(p.n) || t(p.nl);
@@ -4593,6 +5324,44 @@
       }
       return { type: 'FeatureCollection', features };
     }
+    function buildCustomPlaceSpriteData() {
+      const features = [];
+      for (const p of _offlinePlaces) {
+        const lat = Number(p.la), lon = Number(p.lo);
+        // New/manual places may name a local sprites/sprites.json image in their `sprite` field.
+        const sprite = typeof p.sprite === 'string' ? p.sprite.trim() : '';
+        if (!sprite || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lon, lat] },
+          properties: { sprite }
+        });
+      }
+      return { type: 'FeatureCollection', features };
+    }
+    function ensureCustomPlaceSpriteLayer() {
+      if (!map || !poiMapReady || !_offlinePlaces.length) return;
+      try {
+        const sourceId = 'custom-place-sprites';
+        const source = map.getSource(sourceId);
+        if (source) source.setData(buildCustomPlaceSpriteData());
+        else map.addSource(sourceId, { type: 'geojson', data: buildCustomPlaceSpriteData() });
+        if (!map.getLayer('custom-place-sprite-icons')) {
+          map.addLayer({
+            id: 'custom-place-sprite-icons',
+            type: 'symbol',
+            source: sourceId,
+            minzoom: 16,
+            layout: {
+              'icon-image': ['get', 'sprite'],
+              'icon-size': 0.9,
+              'icon-allow-overlap': true,
+              'icon-ignore-placement': true
+            }
+          });
+        }
+      } catch (e) { dbg('⚠️ custom place sprites: ' + e.message); }
+    }
     let _placeLabelsReady = false;
     function ensurePlaceLabelLayer() {
       if (!map || !poiMapReady || !_offlinePlaces.length || !map.getLayer('pois')) return;     // needs both the map and places.json
@@ -4614,11 +5383,14 @@
           });
         }
         _placeLabelsReady = true;
-        if (HIDE_TILE_POI_LABELS) applyMapLabelLanguage(LANG);
+        if (HIDE_TILE_POI_LABELS_IN_ARABIC) applyMapLabelLanguage(LANG);
       } catch (e) { dbg('⚠️ place labels: ' + e.message); }
     }
 
     function applyMapLabelLanguage(lang = LANG) {
+      if (map && map.getLayer('district-label-points')) {
+        map.setLayoutProperty('district-label-points', 'text-field', ['coalesce', ['get', lang], ['get', 'en']]);
+      }
       if (!map) return;
       if (!map.getLayer('place-labels')) {
         map.once('load', () => applyMapLabelLanguage(lang));
@@ -4626,7 +5398,7 @@
       }
       const textField = mapNameExpression(lang);
       ['sites-generic-label', 'public-transport', 'pois', 'place-labels', 'street-labels'].forEach(id => {
-        const hide = HIDE_TILE_POI_LABELS && _placeLabelsReady && ['sites-generic-label', 'pois'].includes(id);
+        const hide = HIDE_TILE_POI_LABELS_IN_ARABIC && lang === 'ar' && _placeLabelsReady && ['sites-generic-label', 'pois'].includes(id);
         if (map.getLayer(id)) map.setLayoutProperty(id, 'text-field', hide ? '' : textField);
       });
       if (map.getLayer('places-labels')) map.setLayoutProperty('places-labels', 'text-field', placeLabelExpression(lang));
@@ -4644,7 +5416,7 @@
         placeLabel: '#b8c8e8', roadLabel: '#9aa8c8', poiLabel: '#a8b8d8', waterLabel: '#7a9ab8', addressLabel: '#8a9ab8',
         boundary: '#4a4a6a', boundaryDisputed: '#6a4a5a', poiIcon: '#ffffff', ferry: '#2a4a7a', aerialway: '#5a5a7a', halo: '#0a0e14', haloLight: 'rgba(10,14,20,0.85)'
       } : {
-        bg: '#f5f3f0', land: '#f5f3f0', water: '#c8dff0', waterLine: '#88b0d0', ocean: '#b8d0e8',
+        bg: '#f5f3f0', land: '#f5f3f0', water: '#c8dff0', waterLine: '#88b0d0', ocean: '#79c5ef',
         forest: '#d4e8c8', park: '#ddeedd', grass: '#e8f0dc', sand: '#f0e8d0', beach: '#f8f0e0', industrial: '#e4e0e8', residential: '#efefef', cemetery: '#e0e0d8', wetland: '#ccddf0', scrub: '#dce8d0',
         roadMotorway: '#e8952a', roadTrunk: '#e8952a', roadPrimary: '#f0b050', roadSecondary: '#f8d090', roadMinor: '#ffffff', roadPath: '#e8e0d8', roadRail: '#aaaaaa',
         building: '#e8e4de', buildingTop: '#f0ece8', buildingOutline: '#d0ccc8',
@@ -4654,15 +5426,13 @@
       };
 
       const PMTILES_URL = 'pmtiles://' + new URL('./data/pmtiles/tunis.pmtiles', window.location.href).href;
-      const SAT_PMTILES_URL = 'pmtiles://' + new URL('./data/pmtiles/satellite_tunis.pmtiles', window.location.href).href;
       const spriteUrl = new URL('./sprites/sprites', window.location.href).href;
       const glyphsUrl = new URL('./font', window.location.href).href + '/{fontstack}/{range}.pbf';
 
       const style = {
         version: 8, name: "Tunis Professional",
         sources: {
-          omt: { type: 'vector', url: PMTILES_URL },
-          sat: { type: 'raster', url: SAT_PMTILES_URL, tileSize: 256 }
+          omt: { type: 'vector', url: PMTILES_URL }
         },
         sprite: spriteUrl, glyphs: glyphsUrl, layers: []
       };
@@ -4670,6 +5440,9 @@
       style.layers.push({ id: 'background', type: 'background', paint: { 'background-color': isDark ? c.ocean : c.ocean } });
       style.layers.push({ id: 'land-polygons', type: 'fill', source: 'omt', 'source-layer': 'land_polygons', paint: { 'fill-color': c.land } });
       style.layers.push({ id: 'land-base', type: 'fill', source: 'omt', 'source-layer': 'land', paint: { 'fill-color': c.land } });
+      // Draw coastline water after base land so it wins wherever the source
+      // polygons touch or overlap along the coast.
+      style.layers.push({ id: 'ocean-polygons', type: 'fill', source: 'omt', 'source-layer': 'ocean', paint: { 'fill-color': c.ocean } });
       style.layers.push({ id: 'water', type: 'fill', source: 'omt', 'source-layer': 'water_polygons', paint: { 'fill-color': c.water } });
       style.layers.push({ id: 'water-lines', type: 'line', source: 'omt', 'source-layer': 'water_lines', minzoom: 4, filter: ['in', 'class', 'river', 'stream', 'canal'], paint: { 'line-color': c.waterLine, 'line-width': { stops: [[10, 0.8], [14, 2]] } } });
       style.layers.push(
@@ -4725,7 +5498,7 @@
           source: 'omt',
           'source-layer': 'sites',
           filter: ['all', ['has', 'class'], ['!', ['in', ['get', 'class'], ['literal', ['university', 'college', 'school', 'hospital', 'park', 'garden']]]]],
-          minzoom: 14,
+          minzoom: PLACE_LABEL_MIN_ZOOM,
           layout: {
             'text-field': mapNameExpression(),
             'text-font': ['Noto Sans Regular'],
@@ -4828,23 +5601,12 @@
         }
       });
 
-      const spriteAlias = { 'icon-platform': 'icon-bus', 'icon-stop_position': 'icon-bus', 'icon-light_rail': 'icon-rail_light', 'icon-tram': 'icon-rail_light', 'icon-subway': 'icon-rail_metro', 'icon-metro': 'icon-rail_metro', 'icon-museum': 'icon-historic', 'icon-park': 'icon-pitch', 'icon-garden': 'icon-pitch' };
-      const poiIconExpr = ['case', ['all', ['has', 'class'], ['!=', ['get', 'class'], '']], ['coalesce', ['get', ['concat', 'icon-', ['get', 'class']], ['literal', spriteAlias]], ['concat', 'icon-', ['get', 'class']]], ['all', ['has', 'kind'], ['!=', ['get', 'kind'], '']], ['coalesce', ['get', ['concat', 'icon-', ['get', 'kind']], ['literal', spriteAlias]], ['concat', 'icon-', ['get', 'kind']]], 'icon-shop'];
-      const hiddenTransitIconExpr = ['in', poiIconExpr, ['literal', ['icon-bus', 'icon-rail', 'icon-rail_metro']]];
-
-      style.layers.push({ id: 'public-transport', type: 'symbol', source: 'omt', 'source-layer': 'public_transport', minzoom: 13, layout: { 'icon-image': poiIconExpr, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'text-anchor': 'top', 'text-offset': [0, 0.5] }, paint: { 'icon-color': c.poiIcon, 'icon-opacity': ['step', ['zoom'], 0, 15, ['case', hiddenTransitIconExpr, 0, 1]], 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
-      style.layers.push({ id: 'pois', type: 'symbol', source: 'omt', 'source-layer': 'pois', minzoom: 14, layout: { 'icon-image': poiIconExpr, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-optional': true, 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.6] }, paint: { 'icon-color': c.poiIcon, 'icon-opacity': ['step', ['zoom'], 0, 16, ['case', hiddenTransitIconExpr, 0, 1]], 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
-      style.layers.push({ id: 'place-labels', type: 'symbol', source: 'omt', 'source-layer': 'place_labels', layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Bold'], 'text-size': { stops: [[7, 12], [10, 16]] } }, paint: { 'text-color': c.placeLabel, 'text-halo-color': c.halo, 'text-halo-width': 1.5 } });
-      style.layers.push({ id: 'street-labels', type: 'symbol', source: 'omt', 'source-layer': 'street_labels', minzoom: 13, layout: { 'symbol-placement': 'line', 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11 }, paint: { 'text-color': c.roadLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
-
-      // Satellite overlay: sits above the entire cartoon basemap so it fully
-      // covers it when shown, but stays under anything added later via
-      // map.addLayer() (routes, metro lines, markers), so those keep showing
-      // on top of the imagery. Hidden by default; toggled via btn-satellite.
-      style.layers.push({
-        id: 'satellite-layer', type: 'raster', source: 'sat',
-        layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 }
-      });
+      // Basemap POI layers provide labels only. Place icons are rendered exclusively
+      // by custom-place-sprite-icons from each places.json record's `sprite` field.
+      style.layers.push({ id: 'public-transport', type: 'symbol', source: 'omt', 'source-layer': 'public_transport', minzoom: PLACE_LABEL_MIN_ZOOM, layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'text-anchor': 'top', 'text-offset': [0, 0.5] }, paint: { 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
+      style.layers.push({ id: 'pois', type: 'symbol', source: 'omt', 'source-layer': 'pois', minzoom: PLACE_LABEL_MIN_ZOOM, layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.6] }, paint: { 'text-color': c.poiLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
+      style.layers.push({ id: 'place-labels', type: 'symbol', source: 'omt', 'source-layer': 'place_labels', minzoom: PLACE_LABEL_MIN_ZOOM, layout: { 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Bold'], 'text-size': { stops: [[7, 12], [10, 16]] } }, paint: { 'text-color': c.placeLabel, 'text-halo-color': c.halo, 'text-halo-width': 1.5 } });
+      style.layers.push({ id: 'street-labels', type: 'symbol', source: 'omt', 'source-layer': 'street_labels', minzoom: PLACE_LABEL_MIN_ZOOM, layout: { 'symbol-placement': 'line', 'text-field': mapNameExpression(), 'text-font': ['Noto Sans Regular'], 'text-size': 11 }, paint: { 'text-color': c.roadLabel, 'text-halo-color': c.haloLight, 'text-halo-width': 1 } });
 
       return style;
     }
@@ -4902,31 +5664,117 @@
     async function init() {
       dbg('🚀 Booting Atlas...');
       try {
+        // ── Which renderer? WebGL (MapLibre) when it really works, otherwise the 2D canvas map ──────────
+        // 1. ?renderer=canvas|gl in the address wins (for testing)   2. a remembered / this-session failure on THIS WebView
+        // 3. a real WebGL test: not just "is there a context" but "can it draw a pixel".
+        const rendererPref = (() => {
+          try {
+            const q = new URLSearchParams(location.search).get('renderer');
+            if (q === 'canvas' || q === 'gl') return { renderer: q, why: 'address ?renderer=' + q };
+            const saved = JSON.parse(localStorage.getItem('atlas_renderer') || 'null');
+            if (saved && saved.renderer === 'canvas' && saved.ua === navigator.userAgent) return { renderer: 'canvas', why: 'remembered: ' + saved.reason };
+            const sess = sessionStorage.getItem('atlas_renderer_session');
+            if (sess) return { renderer: 'canvas', why: 'this session: ' + sess };
+          } catch (_) { }
+          return null;
+        })();
+        const webglWorks = () => {
+          if (!window.maplibregl) return 'maplibre-gl.js did not load / run on this WebView';
+          try {
+            const probe = document.createElement('canvas');
+            probe.width = probe.height = 8;
+            const gl = probe.getContext('webgl2') || probe.getContext('webgl') || probe.getContext('experimental-webgl');
+            if (!gl) return 'no WebGL context';
+            gl.clearColor(1, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            const px = new Uint8Array(4);
+            gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const drew = px[0] > 200 && px[1] < 60 && !gl.isContextLost();
+            const lose = gl.getExtension('WEBGL_lose_context');
+            if (lose) lose.loseContext();
+            if (!drew) return 'WebGL context cannot draw';
+            if (typeof maplibregl.supported === 'function' && !maplibregl.supported({ failIfMajorPerformanceCaveat: false })) return 'maplibregl.supported() = false';
+          } catch (err) { return 'WebGL test threw: ' + err.message; }
+          return '';
+        };
+        let canvasReason = '';
+        if (rendererPref) canvasReason = rendererPref.renderer === 'canvas' ? rendererPref.why : (window.maplibregl ? '' : 'maplibre missing');
+        else canvasReason = webglWorks();
+        function useCanvasMap(reason) {
+          if (!window.atlasCanvasGL) {
+            const msg = 'The 2D fallback map (lib/canvas-map.js) did not load, so no map can be shown. ' + (reason || '');
+            if (window.atlasShowBootError) window.atlasShowBootError(msg);
+            throw new Error(msg);
+          }
+          window.maplibregl = window.atlasCanvasGL;
+          dbg('🗺️ Renderer: 2D canvas map — ' + (reason || 'fallback'));
+          console.warn('[Atlas] Using offline Canvas street map: ' + reason);
+        }
+        // Switch to the 2D map at runtime (WebGL died / map never appeared) and restart once.
+        window.atlasFallBackToCanvas = (reason, permanent) => {
+          if (window.maplibregl === window.atlasCanvasGL || !window.atlasCanvasGL) return;
+          try {
+            if (permanent) localStorage.setItem('atlas_renderer', JSON.stringify({ renderer: 'canvas', ua: navigator.userAgent, reason }));
+            else sessionStorage.setItem('atlas_renderer_session', reason);
+            if (sessionStorage.getItem('atlas_reloaded') === '1') return;      // never loop
+            sessionStorage.setItem('atlas_reloaded', '1');
+          } catch (_) { }
+          console.warn('[Atlas] WebGL map failed → restarting with the 2D map: ' + reason);
+          location.reload();
+        };
+        if (canvasReason) useCanvasMap(canvasReason);
+        else dbg('🗺️ Renderer: WebGL (MapLibre)');
         maplibregl.setRTLTextPlugin('./lib/mapbox-gl-rtl-text.js', null, true);
         const pmtilesUrl = new URL('./data/pmtiles/tunis.pmtiles', window.location.href).href;
-        const satPmtilesUrl = new URL('./data/pmtiles/satellite_tunis.pmtiles', window.location.href).href;
         if (!_protocolAdded) {
           const protocol = new pmtiles.Protocol();
           maplibregl.addProtocol('pmtiles', protocol.tile);
           protocol.add(new pmtiles.PMTiles(pmtilesUrl));
-          protocol.add(new pmtiles.PMTiles(satPmtilesUrl));
           _protocolAdded = true;
           dbg('✅ Protocol Ready');
         }
 
         const style = await buildStyle(readUiPreferences().darkMode ? 'dark' : 'light');
-        map = new maplibregl.Map({
+        const mapOptions = {
           container: 'map', style, center: [10.1815, 36.8065], zoom: 13,
-          maxBounds: [[10.0000472, 36.6001144], [10.402331, 36.900269]], attributionControl: false, antialias: false, maxTileCacheSize: 20,
+          maxZoom: 22,
+          placeLabelMinZoom: PLACE_LABEL_MIN_ZOOM,
+          maxBounds: [[9.9002871, 36.6377205], [10.4160749, 37.113771]], attributionControl: false, antialias: false, maxTileCacheSize: 20,
           failIfMajorPerformanceCaveat: false
-        });
-
+        };
+        try { map = new maplibregl.Map(mapOptions); }
+        catch (error) {
+          if (window.maplibregl === window.atlasCanvasGL) throw error;
+          useCanvasMap('MapLibre constructor failed: ' + error.message);
+          map = new maplibregl.Map(mapOptions);
+        }
+        if (window.maplibregl !== window.atlasCanvasGL) {
+          // WebGL watchdog: if the GL map breaks later, fall back to the 2D map instead of leaving a blank screen
+          const glFailure = /webgl|context|shader|framebuffer|texture|gl\b/i;
+          map.on('error', (ev) => {
+            const msg = String((ev && ev.error && ev.error.message) || ev.message || '');
+            if (glFailure.test(msg) && !/tile|404|fetch|http/i.test(msg)) window.atlasFallBackToCanvas('MapLibre error: ' + msg, true);
+          });
+          const glCanvas = map.getCanvas && map.getCanvas();
+          if (glCanvas) {
+            glCanvas.addEventListener('webglcontextlost', () => window.atlasFallBackToCanvas('WebGL context lost', true), false);
+            glCanvas.addEventListener('webglcontextcreationerror', () => window.atlasFallBackToCanvas('WebGL context creation error', true), false);
+          }
+          setTimeout(() => {
+            if (!window.__atlasMapLoaded) window.atlasFallBackToCanvas('map did not load within 25 s', false);
+          }, 25000);
+        }
         map.on('load', () => {
+          window.__atlasMapLoaded = true;
+          if (window.atlasHideBootError) window.atlasHideBootError();
+          try { sessionStorage.removeItem('atlas_reloaded'); } catch (_) { }
           dbg('✓ MAP LOADED');
           poiMapReady = true;
+          ensureDistrictLabels();
           map.resize();
           schedulePOIMarkerRefresh(80);
           ensurePlaceLabelLayer();                      // places.json may have finished loading before the map did
+          ensureCustomPlaceSpriteLayer();
           initTransitPlanner();
           dbg(`🔍 Initial Zoom: ${map.getZoom().toFixed(2)}`);
 
@@ -5451,7 +6299,7 @@
           } // end DEV_UI legacy layers
         });
 
-        map.on('error', e => { if (!e.error?.message?.includes('canceled')) dbg('❌ MAP ERR: ' + (e.error?.message || e.message || 'Unknown')); });
+        map.on('error', e => { const errorMessage = e.error && e.error.message; if (!errorMessage || !errorMessage.includes('canceled')) dbg('❌ MAP ERR: ' + (errorMessage || e.message || 'Unknown')); });
 
         // 🗺️ Map interaction tracking
         map.on('zoomend', () => dbg(`🔍 Zoom: ${map.getZoom().toFixed(2)}`));
@@ -5477,7 +6325,7 @@
           }
         }); setupUI();
 
-        // ── TEMP DEBUG: check btn-satellite exists and where it's rendered ──
+        // ── TEMP DEBUG: check picker visibility ──
         (() => {
           dbg(`📐 viewport: ${window.innerWidth}x${window.innerHeight}`);
           const topbar = document.getElementById('topbar');
@@ -5485,7 +6333,7 @@
             const tr = topbar.getBoundingClientRect();
             dbg(`📐 topbar rect: top=${tr.top.toFixed(0)} left=${tr.left.toFixed(0)} w=${tr.width.toFixed(0)} h=${tr.height.toFixed(0)}`);
           }
-          ['btn-picker', 'btn-satellite'].forEach(id => {
+          ['btn-picker'].forEach(id => {
             const el = document.getElementById(id);
             dbg(`🔎 ${id} exists: ` + !!el);
             if (el) {
@@ -5504,7 +6352,11 @@
         window.addEventListener('offline', () => dbg('📴 Network: OFFLINE'));
         dbg(`📶 Initial network state: ${navigator.onLine ? 'ONLINE' : 'OFFLINE'}`);
 
-      } catch (e) { dbg('❌ FATAL: ' + e.message); }
+      } catch (e) {
+        dbg('❌ FATAL: ' + e.message);
+        if (window.atlasShowBootError && !window.__atlasMapLoaded) window.atlasShowBootError('FATAL during startup: ' + e.message);
+        if (window.maplibregl !== window.atlasCanvasGL) window.atlasFallBackToCanvas && window.atlasFallBackToCanvas('startup error: ' + e.message, true);
+      }
     }
     function togglePickerMode() {
       pickerMode = !pickerMode;
@@ -5760,13 +6612,6 @@
       document.getElementById("btn-zoom-in").onclick = () => { if (map) map.zoomIn({ duration: 250 }); };
       document.getElementById("btn-zoom-out").onclick = () => { if (map) map.zoomOut({ duration: 250 }); };
 
-      document.getElementById('btn-satellite').onclick = () => {
-        satelliteVisible = !satelliteVisible;
-        map.setLayoutProperty('satellite-layer', 'visibility', satelliteVisible ? 'visible' : 'none');
-        document.getElementById('btn-satellite').classList.toggle('active', satelliteVisible);
-        dbg(satelliteVisible ? '🛰️ Satellite ON' : '🗺️ Satellite OFF');
-      };
-
       let userMarker = null;
       let userPositionWatchId = null;
       let userTrackCoords = [];
@@ -5914,7 +6759,7 @@
     const DEFAULT_POI_ZOOM = 17; // cafes, shops, schools, hospitals, transit stops, etc.
 
     function zoomForClass(cls) {
-      return ZOOM_BY_CLASS[cls] ?? DEFAULT_POI_ZOOM;
+      return _nullish(ZOOM_BY_CLASS[cls], DEFAULT_POI_ZOOM);
     }
 
     // ── SEARCH: RANKING, CATEGORY LABELS & FILTER ─────────────────────────────
@@ -6162,6 +7007,21 @@
     //   3. keep every place whose coordinates fall INSIDE that district's polygon (point-in-polygon)
     // The normal name-based results are still appended underneath, so nothing that used to match disappears.
     let _distAliases = null;                       // alias → district / governorate entry
+    let _districtLabelData = null;
+    function ensureDistrictLabels() {
+      if (!map || !poiMapReady || !_districtLabelData) return;
+      const id = 'district-label-points';
+      if (map.getSource(id)) return;
+      map.addSource(id, { type: 'geojson', data: _districtLabelData });
+      map.addLayer({
+        id, type: 'symbol', source: id, minzoom: DISTRICT_LABEL_MIN_ZOOM, maxzoom: 17,
+        layout: {
+          'text-field': ['coalesce', ['get', LANG], ['get', 'en']],
+          'text-font': ['Noto Sans Bold'], 'text-size': 15, 'text-allow-overlap': false
+        },
+        paint: { 'text-color': '#64748b', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 }
+      });
+    }
     const _stripAp = s => s.replace(/['’\-]/g, '');
     const DIST_STOP = new Set(['in', 'at', 'near', 'around', 'a', 'à', 'au', 'aux', 'de', 'du', 'des', 'dans', 'en', 'la', 'le', 'les', 'el', 'al', 'l', 'd', 'et', 'and', 'في', 'ب', 'قرب', 'حول', 'و']);
     // words people type → categories in places.json (French / English / Arabic). Every category name and its Arabic label also works automatically.
@@ -6239,6 +7099,15 @@
       try {
         const r = await fetch('./data/district_boundaries.json');
         const fc = await r.json();
+        _districtLabelData = {
+          type: 'FeatureCollection', features: fc.features.filter(f =>
+            f.properties && Number.isFinite(f.properties.center_lon) && Number.isFinite(f.properties.center_lat)
+          ).map(f => ({
+            type: 'Feature', geometry: { type: 'Point', coordinates: [f.properties.center_lon, f.properties.center_lat] },
+            properties: { en: f.properties.adm3_name, fr: f.properties.adm3_name, ar: f.properties.adm3_name1 || f.properties.adm3_name }
+          }))
+        };
+        ensureDistrictLabels();
         const aliases = new Map(), govs = new Map(), districts = [];
         const keyOf = s => _stripAp(_norm(s)).trim();
         const addAlias = (names, entry) => names.filter(Boolean).forEach(n => {
@@ -6372,6 +7241,7 @@
         dbg(`🔍 Loaded ${_offlinePlaces.length} places`);
         schedulePOIMarkerRefresh(80);
         ensurePlaceLabelLayer();                        // map may already be loaded (otherwise map 'load' does it)
+        ensureCustomPlaceSpriteLayer();
         // build the search index (incl. sound-alike forms) in small background chunks so the first search is instant
         (function warmSearchIndex(i = 0) {
           const end = Math.min(_offlinePlaces.length, i + 1500);
@@ -6581,7 +7451,7 @@
       const from = fromS.split(',').map(Number), to = toS.split(',').map(Number);
 
       // 🔌 Check if Capacitor and Valhalla plugin are actually available
-      if (typeof Capacitor === 'undefined' || !Capacitor.Plugins?.Valhalla) {
+      if (typeof Capacitor === 'undefined' || !_optional(Capacitor.Plugins, 'Valhalla')) {
         dbg('❌ Capacitor Valhalla plugin not found! (Are you running in a native container?)');
         document.getElementById('route-result').innerText = 'Routing plugin missing';
         return;
@@ -6762,8 +7632,8 @@
         // what the tile generator put in this layer.
         const summary = {};
         features.forEach(f => {
-          const geomType = f.geometry?.type || '?';
-          const cls = f.properties?.class || '(no class)';
+          const geomType = _optional(f.geometry, 'type') || '?';
+          const cls = _optional(f.properties, 'class') || '(no class)';
           const key = `${geomType} | class="${cls}"`;
           summary[key] = (summary[key] || 0) + 1;
         });
@@ -7497,7 +8367,7 @@
       const hasAr = s => /[\u0600-\u06FF]/.test(s || '');
       // Reads {name|title, name_en|title_en, name_ar|title_ar} from a GeoJSON feature's properties.
       function srcNames(p, key) {
-        const raw = p[key] ?? p.name ?? p.title ?? '';
+        const raw = _nullish(p[key], _nullish(p.name, _nullish(p.title, '')));
         return {
           nameAr: p[key + '_ar'] || p.name_ar || p.title_ar || (hasAr(raw) ? raw : null),
           nameEn: p[key + '_en'] || (raw && !hasAr(raw) ? raw : null),
@@ -7569,7 +8439,7 @@
       }
       function projectOnLine(line, p, segFrom, segTo) {
         const n = line.coords.length - 2;
-        segFrom = Math.max(0, segFrom ?? 0); segTo = Math.min(n, segTo ?? n);
+        segFrom = Math.max(0, _nullish(segFrom, 0)); segTo = Math.min(n, _nullish(segTo, n));
         const kx = Math.cos(p[1] * RAD) * 111320, ky = 110574;
         let best = null;
         for (let i = segFrom; i <= segTo; i++) {
@@ -7600,7 +8470,7 @@
         return r.json();
       }
       function lineCoords(fc) {
-        const line = fc.features.find(f => f.geometry?.type === 'LineString');
+        const line = fc.features.find(f => _optional(f.geometry, 'type') === 'LineString');
         if (!line) return [];
         return line.geometry.coordinates;
       }
@@ -7643,12 +8513,12 @@
           }
           async function addBus(src) {
             let fc; try { fc = await jget(src.url); } catch (e) { dbg(`❌ Bus ${src.id} failed: ${e.message}`); warn.push(`Bus ${src.id}: ${e.message}`); return; }
-            const coords = lineCoords({ features: fc.features.filter(f => /LineString/.test(f.geometry?.type)) });
+            const coords = lineCoords({ features: fc.features.filter(f => /LineString/.test(_optional(f.geometry, 'type'))) });
             if (coords.length < 2) return;
             const rawLabel = src.id.toUpperCase();
             const base = `Bus ${rawLabel}`;                 // internal: "Bus 12_RETURN" (keeps stops unique)
             const label = rawLabel.replace(/_RETURN$/, ''); // display: "12"        (strips the suffix for the user)
-            const pts = fc.features.filter(f => f.geometry?.type === 'Point' && f.properties?.point_type && f.properties.point_type !== 'ticket_booth')
+            const pts = fc.features.filter(f => _optional(f.geometry, 'type') === 'Point' && _optional(f.properties, 'point_type') && f.properties.point_type !== 'ticket_booth')
               .map(f => ({ lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], type: f.properties.point_type, t: Date.parse(f.properties.timestamp) / 1000, num: (/(\d+)\s*$/.exec(f.properties.name || '') || [])[1] }))
               .filter(p => isFinite(p.t)).sort((a, b) => a.t - b.t);
             const merged = [];
@@ -7700,7 +8570,7 @@
             stops.forEach(s => stopsAll.push(s));
           }
           try {
-            busStations = (await jget(SRC.busStations)).features.filter(f => f.geometry?.type === 'Point').map(f => ({
+            busStations = (await jget(SRC.busStations)).features.filter(f => _optional(f.geometry, 'type') === 'Point').map(f => ({
               ...srcNames(f.properties || {}, 'title'),
               lon: f.geometry.coordinates[0],
               lat: f.geometry.coordinates[1]
@@ -7714,7 +8584,7 @@
                 dbg(`🚇 Loading ${m.base} from ${m.stations}`);
                 const fc = await jget(m.stations);
                 const list = fc.features
-                  .filter(f => f.geometry?.type === 'Point').map(f => {
+                  .filter(f => _optional(f.geometry, 'type') === 'Point').map(f => {
                     const props = f.properties || {};
                     // Use srcNames() to get the standard {nameEn, nameAr} format
                     // that withName() expects — just like RFR/TGM does
@@ -7745,7 +8615,7 @@
               try {
                 dbg(`🚆 Loading RFR ${r.base} from ${r.stations}`);
                 const fc = await jget(r.stations);
-                const list = fc.features.filter(f => f.geometry?.type === 'Point').map(f => ({
+                const list = fc.features.filter(f => _optional(f.geometry, 'type') === 'Point').map(f => ({
                   ...srcNames(f.properties, 'name'),
                   lon: f.geometry.coordinates[0],
                   lat: f.geometry.coordinates[1],
@@ -7769,7 +8639,7 @@
 
                 // Filter only Point features with type="station"
                 const list = fc.features
-                  .filter(f => f.geometry?.type === 'Point' && f.properties?.type === 'station')
+                  .filter(f => _optional(f.geometry, 'type') === 'Point' && _optional(f.properties, 'type') === 'station')
                   .map(f => {
                     // Use srcNames to automatically extract name_en, name_ar, name_fr
                     const names = srcNames(f.properties, 'name');
@@ -7831,11 +8701,28 @@
               if (k > 0) addEdge(en.v, s.node, CFG.ALIGHT_S, { kind: 'alight', dl, k });
             });
           }
-          for (let i = 0; i < stops.length; i++) for (let j = 0; j < stops.length; j++) {
-            if (i === j || stops[i].base === stops[j].base) continue;
-            const d = hav([stops[i].lon, stops[i].lat], [stops[j].lon, stops[j].lat]);
-            if (d <= CFG.TRANSFER_MAX_M) addEdge(stops[i].node, stops[j].node, Math.max(CFG.TRANSFER_MIN_S, walkSec(d)), { kind: 'walk' });
-          }
+          // Only compare stops in nearby cells when building transfer links.
+          const cells = new Map();
+          const maxLat = stops.reduce((m, s) => Math.max(m, Math.abs(s.lat)), 0);
+          const latStep = CFG.TRANSFER_MAX_M / 110000;
+          const lonStep = latStep / Math.max(0.01, Math.cos(maxLat * Math.PI / 180));
+          const cellOf = s => [Math.floor(s.lon / lonStep), Math.floor(s.lat / latStep)];
+          stops.forEach(s => {
+            const c = cellOf(s), key = c.join(',');
+            if (!cells.has(key)) cells.set(key, []);
+            cells.get(key).push(s);
+          });
+          stops.forEach(s => {
+            const c = cellOf(s);
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+              const nearby = cells.get([c[0] + dx, c[1] + dy].join(',')) || [];
+              nearby.forEach(other => {
+                if (s.base === other.base) return;
+                const d = hav([s.lon, s.lat], [other.lon, other.lat]);
+                if (d <= CFG.TRANSFER_MAX_M) addEdge(s.node, other.node, Math.max(CFG.TRANSFER_MIN_S, walkSec(d)), { kind: 'walk' });
+              });
+            }
+          });
           G = { nodes, adj, stops, dls };
           return G;
         })();
@@ -7851,13 +8738,13 @@
           const d = hav(pt, [s.lon, s.lat]);
           if (d <= CFG.ACCESS_MAX_M) (byBase[s.base] = byBase[s.base] || []).push({ stop: s, d });
         }
-        return Object.values(byBase).flatMap(a => {
+        return Object.values(byBase).reduce((all, a) => {
           a.sort((x, y) => x.d - y.d);
           const pick = a.slice(0, CFG.ACCESS_PER_LINE);
           const st = a.find(x => x.stop.kind === 'station');
           if (st && !pick.includes(st)) pick.push(st);
-          return pick;
-        });
+          return all.concat(pick);
+        }, []);
       }
       function hpush(h, x) { h.push(x); let i = h.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (h[p][0] <= h[i][0]) break;[h[p], h[i]] = [h[i], h[p]]; i = p; } }
       function hpop(h) {
@@ -8125,7 +9012,7 @@
       let simulatedHeading = 0, testMarkerVisible = true;
 
       function updateSimulatedMarkerData() {
-        const source = map?.getSource('sim-user-location');
+        const source = map == null ? undefined : map.getSource('sim-user-location');
         if (!source) return;
         source.setData(testMarkerVisible ? {
           type: 'FeatureCollection',
@@ -8170,8 +9057,8 @@
         updateSimulatedMarkerData();
       }
       function bringSimulatedMarkerToTop() {
-        if (map?.getLayer('sim-user-circle')) map.moveLayer('sim-user-circle');
-        if (map?.getLayer('sim-user-arrow')) map.moveLayer('sim-user-arrow');
+        if (map != null && map.getLayer('sim-user-circle')) map.moveLayer('sim-user-circle');
+        if (map != null && map.getLayer('sim-user-arrow')) map.moveLayer('sim-user-arrow');
       }
       function setOriginMarker(o) {
         markerPosition = { lat: o.lat, lon: o.lon };
@@ -8290,7 +9177,7 @@
               if (!stop) continue;
               // Where you GET ON ('from') is always drawn as the bench icon (that is where you wait for the bus);
               // where you GET OFF ('to') is a bench only if it really is a bench, otherwise the stop icon.
-              const physicalKind = stop.markerKind || (stop.pointTypes?.includes('bench') ? 'bench' : stop.kind);
+              const physicalKind = stop.markerKind || (_optional(stop.pointTypes, 'includes') && stop.pointTypes.includes('bench') ? 'bench' : stop.kind);
               const drawAsBench = endpoint === 'from' || physicalKind === 'bench';
               features.push({
                 type: 'Feature',
@@ -8298,7 +9185,7 @@
                   color, label: drawAsBench ? (stop.kind === 'station' && endpoint === 'from' ? stop.name : t('bench')) : stop.kind === 'station' ? stop.name : t('stop'),
                   legIndex, endpoint, nodeType: 'bus-stop', stopKind: drawAsBench ? 'bench' : 'stop'
                 },
-                geometry: { type: 'Point', coordinates: [stop.markerLon ?? stop.lon, stop.markerLat ?? stop.lat] }
+                geometry: { type: 'Point', coordinates: [_nullish(stop.markerLon, stop.lon), _nullish(stop.markerLat, stop.lat)] }
               });
             }
           } else {
@@ -8315,7 +9202,16 @@
           }
         });
 
-        return features;
+        // Changing lines at the same place: you get off and on again there. Draw only the "get on" marker so two
+        // circles don't sit exactly on top of each other.
+        const stopFeats = features.filter(f => f.properties.nodeType === 'bus-stop');
+        const covered = new Set();
+        stopFeats.forEach(a => {
+          if (a.properties.endpoint !== 'to') return;
+          if (stopFeats.some(b => b.properties.endpoint === 'from' && b.properties.legIndex > a.properties.legIndex
+            && hav(a.geometry.coordinates, b.geometry.coordinates) < 25)) covered.add(a);
+        });
+        return features.filter(f => !covered.has(f));
       }
       function coordsAfterDistance(line, distance) {
         if (distance <= 0) return line.coords;
@@ -8327,7 +9223,7 @@
         return remaining.filter((point, index) => !index || hav(remaining[index - 1], point) > 0.25);
       }
       function updateRouteTraceFromSimulation() {
-        const source = map?.getSource('trip');
+        const source = map == null ? undefined : map.getSource('trip');
         if (!source || !simulationSegments.length) return;
         const features = [];
         simulationSegments.forEach((part, index) => {
@@ -8345,7 +9241,7 @@
         });
         source.setData({ type: 'FeatureCollection', features });
 
-        const stationSource = map?.getSource('trip-pts');
+        const stationSource = map == null ? undefined : map.getSource('trip-pts');
         const activePart = simulationSegments[simulationSegmentIndex];
         if (stationSource && simulationOption) {
           const activeLegIndex = activePart ? (activePart.legIndex || 0) : simulationOption.legs.length;
@@ -8400,7 +9296,7 @@
         if (!map || !point || (!force && now - simulationLastCameraUpdate < CFG.SIMULATION_CAMERA_UPDATE_MS)) return;
         const height = window.innerHeight || map.getCanvas().clientHeight || 1;
         const sheet = $('trip-sheet');
-        const sheetHeight = sheet?.classList.contains('open') ? sheet.getBoundingClientRect().height : 0;
+        const sheetHeight = sheet && sheet.classList.contains('open') ? sheet.getBoundingClientRect().height : 0;
         const visibleMapHeight = Math.max(height * 0.35, height - sheetHeight);
         const targetY = Math.min(visibleMapHeight * 0.62, height * 0.72);
         map.easeTo({
@@ -8424,7 +9320,10 @@
           simulationCameraNorthUp = true;
           updateSimulationCamera([testOrigin.lon, testOrigin.lat], performance.now(), true);
         } else {
-          map.easeTo({ bearing: 0, pitch: 0, duration: 500, essential: true });
+          if (typeof map.resetNorth === 'function') map.resetNorth({ duration: 500 });
+          else if (typeof map.easeTo === 'function') map.easeTo({ bearing: 0, pitch: 0, duration: 500, essential: true });
+          else if (typeof map.jumpTo === 'function') map.jumpTo({ bearing: 0, pitch: 0 });
+          syncCompassNeedle();
         }
       }
       function animateRouteSimulation(now) {
@@ -8589,7 +9488,7 @@
       let pendingDeleteCollectionId = null, pendingDeleteTrigger = null;
 
       function normalizeSavedPlace(place) {
-        const lat = Number(place?.lat), lon = Number(place?.lon);
+        const lat = Number(_optional(place, 'lat')), lon = Number(_optional(place, 'lon'));
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
         return {
           id: place.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -8618,15 +9517,14 @@
           const byId = new Map(stored.filter(item => item && item.id).map(item => [item.id, item]));
           const defaults = DEFAULT_COLLECTIONS.filter(base => !deletedDefaults.has(base.id)).map(base => {
             const saved = byId.get(base.id);
-            return { ...(saved || {}), ...base, isDefault: true, places: Array.isArray(saved?.places) ? saved.places.map(normalizeSavedPlace).filter(Boolean) : [] };
+            return Object.assign({}, saved || {}, base, { isDefault: true, places: Array.isArray(_optional(saved, 'places')) ? saved.places.map(normalizeSavedPlace).filter(Boolean) : [] });
           });
           const custom = stored.filter(item => item && item.id && !DEFAULT_COLLECTION_IDS.has(item.id) && String(item.name || '').trim())
-            .map(item => ({ ...item, name: String(item.name).trim(), icon: item.icon || '📁', isDefault: false, places: Array.isArray(item.places) ? item.places.map(normalizeSavedPlace).filter(Boolean) : [] }));
+            .map(item => Object.assign({}, item, { name: String(item.name).trim(), icon: item.icon || '📁', isDefault: false, places: Array.isArray(item.places) ? item.places.map(normalizeSavedPlace).filter(Boolean) : [] }));
           return [...defaults, ...custom];
         }
 
-        const initialized = DEFAULT_COLLECTIONS.filter(collection => !deletedDefaults.has(collection.id)).map(collection => ({ ...collection, places: [] }));
-        const legacyTarget = initialized.find(collection => collection.id === 'saved-places');
+        const initialized = DEFAULT_COLLECTIONS.filter(collection => !deletedDefaults.has(collection.id)).map(collection => Object.assign({}, collection, { places: [] })); const legacyTarget = initialized.find(collection => collection.id === 'saved-places');
         if (legacyTarget) legacyTarget.places = readLegacyFavourites();
         try { localStorage.setItem(SAVED_COLLECTIONS_KEY, JSON.stringify(initialized)); } catch (e) { /* storage can be unavailable */ }
         return initialized;
@@ -8719,7 +9617,7 @@
         const trigger = pendingDeleteTrigger;
         pendingDeleteCollectionId = null;
         pendingDeleteTrigger = null;
-        if (restoreFocus && trigger?.isConnected) trigger.focus();
+        if (restoreFocus && _optional(trigger, 'isConnected')) trigger.focus();
       }
 
       function confirmDeleteCollection() {
@@ -8994,8 +9892,8 @@
 
       function createSavedCollectionFromInput() {
         const input = document.getElementById('saved-list-name');
-        const name = input?.value.trim();
-        if (!name) { input?.focus(); return; }
+        const name = input == null ? undefined : input.value.trim();
+        if (!name) { if (input != null) input.focus(); return; }
         const collections = getSavedCollections();
         const collection = {
           id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -9025,7 +9923,7 @@
         const button = document.getElementById('saved-new-list-btn');
         if (form) form.style.display = visible ? 'flex' : 'none';
         if (button) button.style.display = visible ? 'none' : (savedItemsPanelMode === 'collections' || savedItemsPanelMode === 'picker' ? 'flex' : 'none');
-        if (visible) document.getElementById('saved-list-name')?.focus();
+        if (visible) { const savedListNameInput = document.getElementById('saved-list-name'); if (savedListNameInput) savedListNameInput.focus(); }
       }
 
       function closeFavPanel() {
@@ -9053,8 +9951,8 @@
         const nameEn = point.nameEn || T.en.map_location + ' (' + coords + ')';
         const nameAr = point.nameAr || T.ar.map_location + ' (' + coords + ')';
         openCollectionPicker({
-          lat: point.favoriteLat ?? point.lat,
-          lon: point.favoriteLon ?? point.lng,
+          lat: _nullish(point.favoriteLat, point.lat),
+          lon: _nullish(point.favoriteLon, point.lng),
           name: LANG === 'ar' ? nameAr : nameEn,
           name_ar: nameAr,
           name_en: nameEn,
@@ -9147,13 +10045,15 @@
       function openSheet() {
         const sheet = $('trip-sheet');
         stopSheetAnimation();
-        sheet.classList.add('open', 'expanded');
-        sheet.classList.remove('collapsed');
+        sheet.classList.add('open');
+        sheet.classList.remove('expanded');
+        sheet.classList.add('collapsed');
+        $('trip-mini').textContent = '';
         updateMapControlsPosition();
       }
       function toggleSheet(force) {
         const sheet = $('trip-sheet');
-        const shouldCollapse = force ?? !sheet.classList.contains('collapsed');
+        const shouldCollapse = _nullish(force, !sheet.classList.contains('collapsed'));
         if (shouldCollapse === sheet.classList.contains('collapsed')) return;
 
         if (sheetAnimationFrame) cancelAnimationFrame(sheetAnimationFrame);
@@ -9163,6 +10063,7 @@
         const token = ++sheetAnimationToken;
         const startHeight = sheet.getBoundingClientRect().height;
         sheet.classList.toggle('collapsed', shouldCollapse);
+        sheet.classList.toggle('expanded', !shouldCollapse);
         sheet.style.height = 'auto';
         const endHeight = sheet.getBoundingClientRect().height;
         sheet.style.height = `${startHeight}px`;
@@ -9267,7 +10168,10 @@
         modal.setAttribute('aria-hidden', 'false');
         $('route-cancel-keep').focus();
       }
-      function setBody(html) { $('trip-list').innerHTML = html; }
+      function setBody(html) {
+        $('trip-list').innerHTML = html;
+        if ($('trip-sheet').classList.contains('collapsed')) $('trip-mini').textContent = $('trip-list').textContent;
+      }
 
       function setArrowDisabled(btn, off) {
         btn.classList.toggle('is-disabled', off);
@@ -9330,7 +10234,7 @@
         const sel0 = options.find(x => x.sig === selectedSig) || o0;
         const firstLeg = sel0.legs[0];
         let currentStep = t('walking_only');
-        if (firstLeg?.type === 'walk') {
+        if (_optional(firstLeg, 'type') === 'walk') {
           const nextPlace = firstLeg.toStop ? fmtStop(firstLeg.toStop) : esc(dispName(firstLeg.toName)); currentStep = t('collapsed_walk_step', { place: nextPlace });
         } else if (firstLeg) {
           const isBench = firstLeg.a.stop.kind === 'bench';
@@ -9344,7 +10248,7 @@
             station: stationLabel
           });
         }
-        const firstStepMode = firstLeg?.type === 'transit' && CFG.MODES[firstLeg.dl?.mode]
+        const firstStepMode = _optional(firstLeg, 'type') === 'transit' && CFG.MODES[_optional(firstLeg.dl, 'mode')]
           ? firstLeg.dl.mode
           : 'walk';
         $('trip-mini').innerHTML = `<b>${fmtMin(sel0.total)}</b> · <span class="trip-mini-step mode-${firstStepMode}">${currentStep}</span> · ${t('tap_show')}`;
@@ -9360,7 +10264,7 @@
           const startChip = `<span class="chip chip-start" title="${esc(originName)}"><span class="chip-shape"><span class="chip-in"><span class="chip-dot"></span>${esc(originName)}</span></span></span>`;
 
           // ── End chip (destination) ────────────────────────────────────────
-          const destName = o.ctx.dest?.name || '';
+          const destName = _optional(o.ctx.dest, 'name') || '';
           const endChip = destName
             ? `<span class="chip chip-end" title="${esc(destName)}"><span class="chip-shape"><span class="chip-in"><span class="chip-dot"></span>${esc(destName)}</span></span></span>` : '';
 
@@ -9513,7 +10417,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
             station: fmtStop(leg.b.stop)
           });
         }
-        const currentStepMode = displayPart.kind === 'transit' && leg.type === 'transit' && CFG.MODES[leg.dl?.mode]
+        const currentStepMode = displayPart.kind === 'transit' && leg.type === 'transit' && CFG.MODES[_optional(leg.dl, 'mode')]
           ? leg.dl.mode
           : 'walk';
 
@@ -9605,7 +10509,9 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
           }
         });
         map.addLayer({ id: 'trip-pts-circle', type: 'circle', source: 'trip-pts', filter: ['!=', ['get', 'nodeType'], 'bus-stop'], paint: { 'circle-radius': 6.5, 'circle-color': '#ffffff', 'circle-stroke-width': 3, 'circle-stroke-color': ['get', 'color'] } });
-        map.addLayer({ id: 'trip-pts-label', type: 'symbol', source: 'trip-pts', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+        map.addLayer({ id: 'trip-pts-label', type: 'symbol', source: 'trip-pts', filter: ['!=', ['get', 'nodeType'], 'bus-stop'], layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+        // labels of the 40 px bench / STOP circles sit lower so they don't hide behind the circle
+        map.addLayer({ id: 'trip-pts-label-stop', type: 'symbol', source: 'trip-pts', filter: ['==', ['get', 'nodeType'], 'bus-stop'], layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 2.1], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
         // ── START/END NODE MARKERS ──────────────────────────────────────────
         if (!map.getLayer('trip-start-end-circles')) {
           map.addLayer({
@@ -9619,7 +10525,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
               'circle-stroke-width': 3,
               'circle-stroke-color': '#ffffff'
             }
-          }, 'trip-pts-labels'); // insert before labels
+          }, 'trip-pts-label'); // insert before labels (the id was misspelled 'trip-pts-labels', so MapLibre skipped this layer)
         }
 
         if (!map.getLayer('trip-start-end-labels')) {
@@ -9645,7 +10551,8 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         }
       }
       // Emojis used for bus boarding / alighting points. Change them here.
-      const ROUTE_STOP_EMOJI = '🛑';          // red stop sign
+      // Red octagon with the word STOP (drawn, so the word is always there)
+      const ROUTE_STOP_SVG = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M12 2h16l10 10v16L28 38H12L2 28V12z" fill="#d71920" stroke="#a80f17" stroke-width="1.5"/><path d="M13 5h14l8 8v14l-8 8H13l-8-8V13z" fill="none" stroke="#ffffff" stroke-width="1.4"/><text x="20" y="21" fill="#ffffff" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="900" text-anchor="middle" dominant-baseline="middle">STOP</text></svg>';
       let _benchEmoji = null;
       function routeBenchEmoji() {
         if (_benchEmoji) return _benchEmoji;
@@ -9681,7 +10588,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
             img.onerror = () => { element.textContent = routeBenchEmoji(); };
             element.appendChild(img);
           } else {
-            element.textContent = ROUTE_STOP_EMOJI;
+            element.innerHTML = ROUTE_STOP_SVG;
           }
           const [lon, lat] = feature.geometry.coordinates;
           routeStopMarkers.push(new maplibregl.Marker({ element, anchor: 'center' }).setLngLat([lon, lat]).addTo(map));
@@ -9701,7 +10608,9 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         bringSimulatedMarkerToTop();
         if (fit && all.length) {
           const b = all.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(all[0], all[0]));
-          map.fitBounds(b, { padding: { top: 90, bottom: Math.min(window.innerHeight * 0.55, 420), left: 40, right: 40 }, maxZoom: 16, duration: 600 });
+          const sheet = $('trip-sheet');
+          const sheetHeight = sheet.classList.contains('open') ? sheet.getBoundingClientRect().height : 0;
+          map.fitBounds(b, { padding: { top: 90, bottom: Math.ceil(sheetHeight + 16), left: 32, right: 32 }, maxZoom: 16, duration: 600 });
         }
       }
       function selectOption(sig, fit = true, userChoseRoute = false) {
@@ -9717,7 +10626,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
       // The selected option is done first so its walking lines snap onto the streets as soon as possible.
       const _walkCache = new Map();
       async function refineWalks(my) {
-        if (typeof Capacitor === 'undefined' || !Capacitor.Plugins?.Valhalla) { dbg('🚶 Valhalla plugin not available — walking legs stay straight lines'); return; }
+        if (typeof Capacitor === 'undefined' || !_optional(Capacitor.Plugins, 'Valhalla')) { dbg('🚶 Valhalla plugin not available — walking legs stay straight lines'); return; }
         const ordered = [...options].sort((a, b) => (b.sig === selectedSig) - (a.sig === selectedSig));
         for (const o of ordered) {
           let changed = false;
@@ -9746,7 +10655,16 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         selectOption(options.find(o => o.sig === selectedSig) ? selectedSig : options[0].sig, false);
       }
 
-      async function planTripTo(lat, lon, name, originOv) {          // originOv = a typed starting point; omit it to start from the current position
+      async function planTripTo(lat, lon, name, originOv) {
+        try {
+          await calculateTripTo(lat, lon, name, originOv);
+        } catch (error) {
+          console.error('[Atlas] Route planning failed', error);
+          setBody('<div class="trip-msg">Route planning failed. Please try again.</div>');
+        }
+      }
+
+      async function calculateTripTo(lat, lon, name, originOv) {          // originOv = a typed starting point; omit it to start from the current position
         stopRouteSimulation(true);
         if (!originOv && CFG.USE_TEST_ORIGIN) {
           // Every new simulated trip begins at the fixed south-of-Lac test location.
@@ -9778,6 +10696,9 @@ ${preB} <b><bdi>${fmtStop(l.b.stop)}</bdi></b></small></div></div>`;
         if (my !== runId) return;
         if (!G.stops.length) { setBody('<div class="trip-msg">No transit data found.</div>'); return; }
         lastResolvedOrigin = origin;
+        // Let the loading message paint before the route search starts.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (my !== runId) return;
         options = computeOptions(origin, { lat, lon, name });
         if (!options.length) {
           setBody(`<div class="trip-msg">${t('no_selected_mode_route')}</div>`);

@@ -1,4 +1,17 @@
 "use strict";
+// --- Chrome 58 compatibility shims -----------------------------------------
+if (typeof AbortController === 'undefined') {
+  (function () {
+    function FakeAbortController() {
+      this.signal = { aborted: false, addEventListener: function () {}, removeEventListener: function () {} };
+    }
+    FakeAbortController.prototype.abort = function () { this.signal.aborted = true; };
+    window.AbortController = FakeAbortController;
+  })();
+}
+var _pmtilesGlobal = (typeof self !== 'undefined' ? self : typeof window !== 'undefined' ? window : {});
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 var pmtiles = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -1081,8 +1094,7 @@ var pmtiles = (() => {
         return buf;
       }
       if (compression === 2 /* Gzip */) {
-        if (typeof globalThis.DecompressionStream === "undefined") {
-          return decompressSync(new Uint8Array(buf));
+   if (typeof _pmtilesGlobal.DecompressionStream === "undefined") {          return decompressSync(new Uint8Array(buf));
         }
         const stream = new Response(buf).body;
         if (!stream) {
@@ -1090,8 +1102,7 @@ var pmtiles = (() => {
         }
         const result = stream.pipeThrough(
           // biome-ignore lint: needed to detect DecompressionStream in browser+node+cloudflare workers
-          new globalThis.DecompressionStream("gzip")
-        );
+   new _pmtilesGlobal.DecompressionStream("gzip")        );
         return new Response(result).arrayBuffer();
       }
       throw Error("Compression method not supported");
