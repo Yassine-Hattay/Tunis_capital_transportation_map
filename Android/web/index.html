@@ -18,7 +18,23 @@
       var m = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
       var chrome = m ? parseInt(m[1], 10) : 0;
       window.__atlasWebViewVersion = chrome;
+      function showOldChromeBanner() {
+        try {
+          var box = document.getElementById('atlas-boot-error');
+          if (!box) {
+            box = document.createElement('div');
+            box.id = 'atlas-boot-error';
+            box.setAttribute('style', 'position:fixed;left:0;right:0;top:0;z-index:2147483647;' +
+              'background:#7f1d1d;color:#fff;font:14px/1.4 sans-serif;padding:10px 12px;text-align:center;');
+            box.onclick = function () { box.style.display = 'none'; };
+            (document.body || document.documentElement).appendChild(box);
+          }
+          box.style.display = 'block';
+          box.textContent = 'Please update Google Chrome from the Play Store.';
+        } catch (e) { }
+      }
       function show(text) {
+        if (window.__atlasOldWebView) return;
         try {
           var box = document.getElementById('atlas-boot-error');
           if (!box) {
@@ -36,20 +52,19 @@
       window.atlasShowBootError = show;
       window.atlasHideBootError = function () { var b = document.getElementById('atlas-boot-error'); if (b) b.style.display = 'none'; };
       window.addEventListener('error', function (e) {
-        if (window.__atlasMapLoaded) return;
+        if (window.__atlasMapLoaded || window.__atlasOldWebView) return;
         var where = e.filename ? ('\n   at ' + String(e.filename).split('/').slice(-2).join('/') + ':' + e.lineno + ':' + e.colno) : '';
         show((e.message || 'error') + where);
       });
       window.addEventListener('unhandledrejection', function (e) {
-        if (window.__atlasMapLoaded) return;
+        if (window.__atlasMapLoaded || window.__atlasOldWebView) return;
         show('Promise: ' + (e.reason && (e.reason.message || e.reason)));
       });
       // Does this WebView understand the syntax the app is written in (async/await, object spread = Chrome 60+)?
       try { new Function('async function a(){await 1}var o={a:1};var p={...o};'); }
       catch (e) {
         window.__atlasOldWebView = true;
-        show('This phone\'s Android System WebView (Chrome ' + chrome + ') is too old for this app (needs Chrome 60 or newer).\n' +
-          'Update "Android System WebView" and "Google Chrome" in the Play Store, then reopen the app.');
+        showOldChromeBanner();
       }
     })();
   </script>
@@ -651,6 +666,14 @@
       display: block;
     }
 
+    .route-stop-map-marker.bench {
+      background: transparent;
+      border-color: transparent;
+      border-radius: 0;
+      box-shadow: none;
+      filter: drop-shadow(1px 0 0 var(--marker-color, #374151)) drop-shadow(-1px 0 0 var(--marker-color, #374151)) drop-shadow(0 1px 0 var(--marker-color, #374151)) drop-shadow(0 -1px 0 var(--marker-color, #374151));
+    }
+
     .route-stop-map-marker svg {
       width: 1.875rem;
       height: 1.875rem;
@@ -685,21 +708,84 @@
       height: 1rem;
     }
 
-    @keyframes geolocate-search-pulse {
-      50% {
-        opacity: .35;
-        transform: scale(.9);
-      }
+    .user-location-marker {
+      /* MapLibre and the canvas fallback both position marker elements absolutely. */
+      position: absolute;
+      isolation: isolate;
+      width: 3.25rem;
+      height: 3.25rem;
+      pointer-events: none;
     }
 
-    #btn-geolocate.searching {
-      animation: geolocate-search-pulse .9s ease-in-out infinite;
+    .user-direction-cone {
+      position: absolute;
+      z-index: 0;
+      left: 50%;
+      top: 50%;
+      width: 3.25rem;
+      height: 3.25rem;
+      overflow: visible;
+      transform: translate(-50%, -50%) rotate(0deg);
+      transform-origin: 50% 50%;
+      transition: transform .12s linear;
+      pointer-events: none;
+    }
+
+    .user-location-dot {
+      position: absolute;
+      z-index: 1;
+      left: 50%;
+      top: 50%;
+      width: 1rem;
+      height: 1rem;
+      box-sizing: border-box;
+      border: .1875rem solid #ffffff;
+      border-radius: 50%;
+      background: #2563eb;
+      box-shadow: 0 0 .25rem rgba(15, 23, 42, .55);
+      transform: translate(-50%, -50%);
+      animation: map-location-pulse 1.6s ease-out infinite;
+      pointer-events: none;
+    }
+
+    .map-tap-pin {
+      position: absolute;
+      width: 2rem;
+      height: 2.5rem;
+      pointer-events: none;
+    }
+
+    .map-tap-pin svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      filter: drop-shadow(0 .125rem .2rem rgba(15, 23, 42, .45));
+    }
+
+    @keyframes map-location-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .55), 0 0 .25rem rgba(15, 23, 42, .55); }
+      70% { box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55); }
+      100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55); }
+    }
+
+    @keyframes geolocate-halo-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .55); }
+      70% { box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+    }
+
+    #map-controls #btn-geolocate.active {
+      background: #2563eb;
+      color: #ffffff;
+      border-radius: 50%;
+      animation: geolocate-halo-pulse 1.6s ease-out infinite;
     }
 
     @media (prefers-reduced-motion: reduce) {
-      #btn-geolocate.searching {
+      #map-controls #btn-geolocate.active {
         animation: none;
-        outline: 0.1875rem solid var(--c-accent2);
+        box-shadow: 0 0 0 .25rem rgba(37, 99, 235, .25);
       }
     }
 
@@ -3741,6 +3827,8 @@
       flex: 1 1 0;
       min-height: 0;
       overflow-y: auto;
+      overflow-anchor: none;
+      padding-top: 0.125rem;
       -webkit-overflow-scrolling: touch;
       touch-action: pan-y;
     }
@@ -4391,8 +4479,9 @@
 
     // ADD THIS UPDATED BLOCK:
     function routeStopIsBench(stop, endpoint) {
-      return !!stop && (endpoint === 'from' || stop.markerKind === 'bench' || stop.kind === 'bench' ||
-        (Array.isArray(stop.pointTypes) && stop.pointTypes.indexOf('bench') >= 0));
+      if (!stop || endpoint === 'to') return false;
+      return endpoint === 'from' || stop.markerKind === 'bench' || stop.kind === 'bench' ||
+        (Array.isArray(stop.pointTypes) && stop.pointTypes.indexOf('bench') >= 0);
     }
     function routeStopLabel(stop, endpoint, lon, lat) {
       const isBench = routeStopIsBench(stop, endpoint);
@@ -4784,7 +4873,7 @@
         compass_reset: 'إعادة ضبط اتجاه الخريطة شمالاً',
         tap_show: 'اضغط ^ لإظهار المسارات',
         collapsed_walk_step: 'امشِ إلى {place}',
-        collapsed_board_step: 'اركب {line} من محطة {station}',
+        collapsed_board_step: 'اركب {line} من {station}',
         collapsed_ride_step: 'اركب {line} إلى {station}',
         simulation_arrived: 'وصلت إلى الوجهة',
         cancel_route_title: 'إلغاء المسار؟',
@@ -5315,8 +5404,18 @@
         ? ['name:ar', 'name_ar', 'name:nonlatin', 'name', 'name:en', 'name_en', 'name:latin', 'name_int', 'name:fr', 'name_fr']
         : lang === 'fr'
           ? ['name_fr', 'name:fr', 'name:latin', 'name_en', 'name:en', 'name_int', 'name', 'name_ar', 'name:ar', 'name:nonlatin']
-          : ['name_en', 'name:en', 'name_fr', 'name:fr', 'name:latin', 'name_int', 'name', 'name_ar', 'name:ar', 'name:nonlatin'];
-      return ['coalesce', ...fields.map(field => ['get', field])];
+          // In English mode, generic `name` may be Arabic when the tile has no
+          // explicit English/Latin name. Do not fall through to it or Arabic fields.
+          : ['name_en', 'name:en', 'name_fr', 'name:fr', 'name:latin', 'name_int'];
+      const names = ['coalesce', ...fields.map(field => ['get', field])];
+      if (lang === 'en') {
+        // Some OSM tiles incorrectly copy the Arabic `name` into `name_en`.
+        // If name_en and name_ar are identical, use the available French name.
+        const englishFieldIsArabic = ['all', ['has', 'name_en'], ['has', 'name_ar'], ['has', 'name_fr'],
+          ['==', ['get', 'name_en'], ['get', 'name_ar']]];
+        return ['case', englishFieldIsArabic, ['get', 'name_fr'], names];
+      }
+      return names;
     }
 
     // ── Map labels from places.json (ar / fr / en) ─────────────────────────────────────────────
@@ -5326,7 +5425,7 @@
     // hidden; places that are not in places.json keep their tile label.
     const PLACE_LABEL_SKIP_CATS = new Set(['stop_position', 'platform']);      // transit stops have their own layers
     const PLACE_LABEL_MIN_ZOOM = 16;
-    const FALLBACK_PLACE_LABEL_MIN_ZOOM = 16;
+    const FALLBACK_PLACE_LABEL_MIN_ZOOM = 17;
     const DISTRICT_LABEL_MIN_ZOOM = 10;
     // Arabic places.json labels can otherwise sit beside an English basemap label at high zoom.
     // Hide basemap POI text in Arabic mode; keep the basemap labels in French and English.
@@ -5775,7 +5874,7 @@
         const style = await buildStyle(readUiPreferences().darkMode ? 'dark' : 'light');
         const mapOptions = {
           container: 'map', style, center: [10.1815, 36.8065], zoom: 13,
-          maxZoom: 22,
+          maxZoom: 24,
           placeLabelMinZoom: FALLBACK_PLACE_LABEL_MIN_ZOOM,
           maxBounds: [[9.9002871, 36.6377205], [10.4160749, 37.113771]], attributionControl: false, antialias: false, maxTileCacheSize: 20,
           failIfMajorPerformanceCaveat: false
@@ -6670,39 +6769,69 @@
       document.getElementById("btn-zoom-in").onclick = () => { if (map) map.zoomIn({ duration: 250 }); };
       document.getElementById("btn-zoom-out").onclick = () => { if (map) map.zoomOut({ duration: 250 }); };
 
+      let mapTapMarker = null;
+      map.on('click', event => {
+        if (!event || !event.lngLat) return;
+        if (mapTapMarker) mapTapMarker.remove();
+        mapTapMarker = window.createRedPinMarker([event.lngLat.lng, event.lngLat.lat]).addTo(map);
+      });
+
       let userMarker = null;
+      let userMarkerElement = null;
       let userPositionWatchId = null;
-      let userTrackCoords = [];
       let userLocationFound = false;
+      let deviceHeadingDegrees = null;
       const geolocateButton = document.getElementById('btn-geolocate');
+      function updateUserDirectionCone() {
+        if (!userMarkerElement) return;
+        const cone = userMarkerElement.querySelector('.user-direction-cone');
+        if (!cone) return;
+        const heading = deviceHeadingDegrees === null ? 0 : deviceHeadingDegrees;
+        const mapBearing = map && typeof map.getBearing === 'function' ? map.getBearing() : 0;
+        cone.style.transform = `translate(-50%, -50%) rotate(${heading - mapBearing + 180}deg) translateY(1rem)`;
+        cone.style.opacity = deviceHeadingDegrees === null ? '.28' : '1';
+      }
+      function handleDeviceOrientation(event) {
+        let heading = null;
+        if (Number.isFinite(event.webkitCompassHeading)) {
+          heading = event.webkitCompassHeading;
+        } else if (event.absolute && Number.isFinite(event.alpha)) {
+          heading = (360 - event.alpha) % 360;
+        } else if (event.type === 'deviceorientationabsolute' && Number.isFinite(event.alpha)) {
+          heading = (360 - event.alpha) % 360;
+        }
+        if (heading === null) return;
+        deviceHeadingDegrees = (heading + 360) % 360;
+        updateUserDirectionCone();
+      }
+      let orientationListening = false;
+      function startDeviceOrientation() {
+        if (orientationListening) return;
+        orientationListening = true;
+        window.addEventListener('deviceorientationabsolute', handleDeviceOrientation, true);
+        window.addEventListener('deviceorientation', handleDeviceOrientation, true);
+        updateUserDirectionCone();
+      }
+      function stopDeviceOrientation() {
+        if (!orientationListening) return;
+        orientationListening = false;
+        window.removeEventListener('deviceorientationabsolute', handleDeviceOrientation, true);
+        window.removeEventListener('deviceorientation', handleDeviceOrientation, true);
+        deviceHeadingDegrees = null;
+        updateUserDirectionCone();
+      }
+      map.on('rotate', updateUserDirectionCone);
       function stopUserTracking() {
         if (userPositionWatchId !== null) navigator.geolocation.clearWatch(userPositionWatchId);
         userPositionWatchId = null;
         userLocationFound = false;
+        stopDeviceOrientation();
         geolocateButton.classList.remove('active');
         geolocateButton.classList.remove('searching');
         geolocateButton.setAttribute('aria-pressed', 'false');
         geolocateButton.setAttribute('aria-busy', 'false');
         geolocateButton.setAttribute('aria-label', 'My Location');
         geolocateButton.title = 'My Location';
-      }
-      function updateUserTrack(coords) {
-        userTrackCoords.push(coords);
-        if (userTrackCoords.length > 1500) userTrackCoords.shift();
-        if (userTrackCoords.length < 2) return;
-        const data = {
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: userTrackCoords }
-        };
-        let source = map.getSource('user-location-track');
-        if (!source) {
-          map.addSource('user-location-track', { type: 'geojson', data });
-          map.addLayer({
-            id: 'user-location-track-line', type: 'line', source: 'user-location-track',
-            paint: { 'line-color': '#16a34a', 'line-width': 5, 'line-opacity': 0.85 }
-          });
-        } else source.setData(data);
       }
       geolocateButton.setAttribute('aria-pressed', 'false');
       geolocateButton.setAttribute('aria-busy', 'false');
@@ -6715,8 +6844,16 @@
           return;
         }
         if (!navigator.geolocation) { showToast(t('device_no_gps'), true); return; }
-        userTrackCoords = [];
         userLocationFound = false;
+        deviceHeadingDegrees = null;
+        const OrientationEvent = window.DeviceOrientationEvent;
+        if (OrientationEvent && typeof OrientationEvent.requestPermission === 'function') {
+          OrientationEvent.requestPermission().then(permission => {
+            if (permission === 'granted' && userPositionWatchId !== null) startDeviceOrientation();
+          }).catch(() => {});
+        } else {
+          startDeviceOrientation();
+        }
         geolocateButton.classList.add('active');
         geolocateButton.classList.add('searching');
         geolocateButton.setAttribute('aria-pressed', 'true');
@@ -6729,15 +6866,24 @@
           const coords = [longitude, latitude];
           if (!userLocationFound) {
             userLocationFound = true;
+            if (Number.isFinite(position.coords.heading) && position.coords.heading >= 0) {
+              deviceHeadingDegrees = position.coords.heading;
+            }
+            map.flyTo({ center: coords, zoom: 17, duration: 900 });
             geolocateButton.classList.remove('searching');
             geolocateButton.setAttribute('aria-busy', 'false');
             geolocateButton.setAttribute('aria-label', 'Stop location tracking');
             geolocateButton.title = 'Stop location tracking';
           }
           if (userMarker) userMarker.setLngLat(coords);
-          else userMarker = new maplibregl.Marker({ color: '#4ade80' }).setLngLat(coords).addTo(map);
-          updateUserTrack(coords);
-          if (userTrackCoords.length === 1) map.flyTo({ center: coords, zoom: 15 });
+          else {
+            userMarkerElement = document.createElement('div');
+            userMarkerElement.className = 'user-location-marker';
+            userMarkerElement.setAttribute('aria-label', 'Current location and direction');
+            userMarkerElement.innerHTML = '<svg class="user-direction-cone" viewBox="0 0 52 52" aria-hidden="true"><path d="M26 2 C22 13 13 26 11 37 A18 18 0 0 0 41 37 C39 26 30 13 26 2Z" fill="rgba(37,99,235,.25)" stroke="rgba(37,99,235,.68)" stroke-width="1.5"/></svg><span class="user-location-dot"></span>';
+            userMarker = new maplibregl.Marker({ element: userMarkerElement, anchor: 'center' }).setLngLat(coords).addTo(map);
+          }
+          updateUserDirectionCone();
           dbg(`Live location: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
         }, error => {
           const msg = error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable');
@@ -6814,7 +6960,7 @@
       hamlet: 15,
       locality: 15,
     };
-    const DEFAULT_POI_ZOOM = 17; // cafes, shops, schools, hospitals, transit stops, etc.
+    const DEFAULT_POI_ZOOM = 22; // cafes, shops, schools, hospitals, transit stops, etc.
 
     function zoomForClass(cls) {
       return _nullish(ZOOM_BY_CLASS[cls], DEFAULT_POI_ZOOM);
@@ -6831,6 +6977,7 @@
     const MAX_CHIPS = 8;      // category filter chips shown
     // Arabic names for common map categories. Anything not listed shows its English name (without "_").
     const CAT_AR = {
+      poi: 'نقطة اهتمام', city_gate: 'بوابة مدينة', public: 'مرفق عام', __other__: 'أخرى',
       city: 'مدينة', town: 'بلدة', village: 'قرية', suburb: 'ضاحية', neighbourhood: 'حي', neighborhood: 'حي', quarter: 'حي', hamlet: 'قرية صغيرة',
       locality: 'منطقة', district: 'منطقة', municipality: 'بلدية', island: 'جزيرة', supermarket: 'سوبرماركت', convenience: 'بقالة', mall: 'مركز تجاري',
       marketplace: 'سوق', department_store: 'متجر كبير', bakery: 'مخبزة', butcher: 'جزار', greengrocer: 'خضار وغلال', kiosk: 'كشك', clothes: 'ملابس',
@@ -6875,11 +7022,19 @@
       waste_transfer_station: 'محطة نفايات', storage_rental: 'كراء مخازن', vehicle_inspection: 'فحص فني للسيارات', exhibition_centre: 'مركز معارض',
       viewpoint: 'نقطة مشاهدة', parking_space: 'موقف سيارة', video: 'فيديو'
     };
+    const CAT_FR = {
+      __other__: 'Autres', poi: 'Point d’intérêt', city_gate: 'Porte de ville', public: 'Service public',
+      city: 'Ville', town: 'Ville', village: 'Village', suburb: 'Banlieue', neighbourhood: 'Quartier', neighborhood: 'Quartier', quarter: 'Quartier', hamlet: 'Hameau', locality: 'Localité', district: 'District', municipality: 'Municipalité', island: 'Île',
+      supermarket: 'Supermarché', convenience: 'Épicerie', mall: 'Centre commercial', marketplace: 'Marché', bakery: 'Boulangerie', butcher: 'Boucherie', kiosk: 'Kiosque', clothes: 'Vêtements', shoes: 'Chaussures', electronics: 'Électronique', furniture: 'Meubles', hardware: 'Quincaillerie', hairdresser: 'Coiffeur', beauty: 'Institut de beauté', laundry: 'Laverie', car_repair: 'Garage', car_wash: 'Lavage auto',
+      pharmacy: 'Pharmacie', hospital: 'Hôpital', clinic: 'Clinique', doctors: 'Médecin', dentist: 'Dentiste', school: 'École', kindergarten: 'Maternelle', college: 'Collège', university: 'Université', library: 'Bibliothèque', bank: 'Banque', atm: 'Distributeur',
+      restaurant: 'Restaurant', fast_food: 'Restauration rapide', cafe: 'Café', bar: 'Bar', pub: 'Bar', fuel: 'Station-service', parking: 'Parking', bus_stop: 'Arrêt de bus', bus_station: 'Gare routière', station: 'Station', railway_station: 'Gare', subway_entrance: 'Entrée du métro', tram_stop: 'Arrêt de tram', taxi: 'Taxi', place_of_worship: 'Lieu de culte', mosque: 'Mosquée', church: 'Église', post_office: 'Bureau de poste', police: 'Police', townhall: 'Mairie', courthouse: 'Tribunal', hotel: 'Hôtel', guest_house: 'Maison d’hôtes', hostel: 'Auberge de jeunesse', museum: 'Musée', attraction: 'Attraction', monument: 'Monument', memorial: 'Mémorial', park: 'Parc', playground: 'Aire de jeux', pitch: 'Terrain de sport', stadium: 'Stade', sports_centre: 'Centre sportif', fitness_centre: 'Centre de fitness', gym: 'Salle de sport', cinema: 'Cinéma', theatre: 'Théâtre', beach: 'Plage', square: 'Place', airport: 'Aéroport', aerodrome: 'Aérodrome', ferry_terminal: 'Terminal ferry', port: 'Port'
+    };
     const _cat = p => { const c = String(p.c || '').split(';')[0].trim(); return c === 'yes' ? '' : c; };   // 'yes' means "no real category"
     // "fast_food" → "Fast food"; Arabic UI uses CAT_AR when available
     function catLabel(c) {
       if (!c) return '';
-      if (LANG === 'ar' && CAT_AR[c]) return CAT_AR[c];
+      if (LANG === 'ar') return CAT_AR[c] || 'أخرى';
+      if (LANG === 'fr') return CAT_FR[c] || 'Autres';
       const s = String(c).replace(/_/g, ' ').trim();
       return s.charAt(0).toUpperCase() + s.slice(1);
     }
@@ -7023,14 +7178,21 @@
       // category chips are built from what the current query actually matched
       const counts = new Map();
       _ranked.forEach(p => { const c = _cat(p); if (c) counts.set(c, (counts.get(c) || 0) + 1); });
-      if (_placeFilter && !counts.has(_placeFilter)) _placeFilter = null;
-      const cats = [...counts.entries()].sort((a, b) => (PLACE_CATS.has(b[0]) - PLACE_CATS.has(a[0])) || b[1] - a[1]).slice(0, MAX_CHIPS);
-      if (_placeFilter && !cats.some(c => c[0] === _placeFilter)) cats.unshift([_placeFilter, counts.get(_placeFilter)]);
+      const sortedCats = [...counts.entries()].sort((a, b) => (PLACE_CATS.has(b[0]) - PLACE_CATS.has(a[0])) || b[1] - a[1]);
+      let cats = sortedCats;
+      const localizedCats = LANG === 'ar' ? CAT_AR : LANG === 'fr' ? CAT_FR : null;
+      if (localizedCats) {
+        const knownCats = sortedCats.filter(([c]) => localizedCats[c]);
+        const otherCount = sortedCats.reduce((sum, [c, n]) => sum + (localizedCats[c] ? 0 : n), 0);
+        cats = knownCats.slice(0, otherCount ? MAX_CHIPS - 1 : MAX_CHIPS).concat(otherCount ? [['__other__', otherCount]] : []);
+      }
+      cats = cats.slice(0, MAX_CHIPS);
+      if (_placeFilter && !cats.some(c => c[0] === _placeFilter)) _placeFilter = null;
       const chips = cats.length > 1 || _placeFilter
-        ? `<div class="sr-chips"><span class="sr-chip${_placeFilter ? '' : ' active'}" data-c="" onclick="setPlaceFilter(this.dataset.c)">${LANG === 'ar' ? 'الكل' : 'All'}</span>`
+        ? `<div class="sr-chips"><span class="sr-chip${_placeFilter ? '' : ' active'}" data-c="" onclick="setPlaceFilter(this.dataset.c)">${LANG === 'ar' ? 'الكل' : LANG === 'fr' ? 'Tout' : 'All'}</span>`
         + cats.map(([c, n]) => `<span class="sr-chip${c === _placeFilter ? ' active' : ''}" data-c="${_escS(c)}" onclick="setPlaceFilter(this.dataset.c)">${_escS(catLabel(c))} <small>${n}</small></span>`).join('') + '</div>'
         : '';
-      _shown = (_placeFilter ? _ranked.filter(p => _cat(p) === _placeFilter) : _ranked).slice(0, MAX_RESULTS);
+      _shown = (_placeFilter ? _ranked.filter(p => _placeFilter === '__other__' && localizedCats ? !localizedCats[_cat(p)] : _cat(p) === _placeFilter) : _ranked).slice(0, MAX_RESULTS);
       const head = _distInfo ? `<div class="sr-head">${districtHeader(_distInfo)}</div>` : '';
       el.innerHTML = chips + head + _shown.map((p, i) => {
         const label = placeLabel(p);
@@ -7346,6 +7508,19 @@
             if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
               e.preventDefault();
               flyToCoordinates(lat, lon);
+              return;
+            }
+          }
+          const query = val;
+          if (query.length >= 2) {
+            const found = searchAll(query);
+            _ranked = found.list;
+            _distInfo = found.info;
+            _placeFilter = null;
+            renderSearchResults();
+            if (_shown.length) {
+              e.preventDefault();
+              pickPlace(0);
             }
           }
         }
@@ -7384,8 +7559,17 @@
       });
     }
 
+    window.createRedPinMarker = function (coords) {
+      const element = document.createElement('div');
+      element.className = 'map-tap-pin';
+      element.setAttribute('aria-label', 'Selected map location');
+      element.innerHTML = '<svg viewBox="0 0 36 44" aria-hidden="true"><path d="M18 1C8.6 1 1 8.6 1 18c0 12.1 17 25 17 25s17-12.9 17-25C35 8.6 27.4 1 18 1Z" fill="#e53935" stroke="#fff" stroke-width="2"/><circle cx="18" cy="18" r="6" fill="#fff"/></svg>';
+      return new maplibregl.Marker({ element, anchor: 'bottom' }).setLngLat(coords);
+    };
+
     window.goToPlace = (lon, lat, name, cls) => {
       const coords = [lon, lat];
+      const searchZoom = zoomForClass(cls);
       dbg(`📍 Flying to: ${name} at [${lat}, ${lon}] (Class: ${cls})`);
 
       // 1. Remove previous search marker if it exists
@@ -7395,14 +7579,13 @@
 
       // 2. Add a new RED Marker for this search result
       // This allows you to visually verify the exact location on the map
-      window._searchMarker = new maplibregl.Marker({ color: '#ff0000' })
-        .setLngLat(coords)
+      window._searchMarker = window.createRedPinMarker(coords)
         .setPopup(new maplibregl.Popup({ offset: 25 }).setHTML(`<b>${name}</b><br><small>${cls}</small>`))
         .addTo(map);
 
       // 3. Fly to the location
-      if (DEV_UI) map.flyTo({ center: coords, zoom: zoomForClass(cls) });
-      else { askOrigin(lat, lon, name); document.getElementById('search-input').blur(); }
+      if (DEV_UI) map.flyTo({ center: coords, zoom: searchZoom });
+      else { askOrigin(lat, lon, name, searchZoom); document.getElementById('search-input').blur(); }
 
       // 4. Update UI
       document.getElementById('search-input').value = name;
@@ -7420,14 +7603,13 @@
       }
 
       // Add a new RED Marker for the coordinates
-      window._searchMarker = new maplibregl.Marker({ color: '#ff0000' })
-        .setLngLat(coords)
+      window._searchMarker = window.createRedPinMarker(coords)
         .setPopup(new maplibregl.Popup({ offset: 25 }).setHTML(`<b>Selected Location</b><br><small>${name}</small>`))
         .addTo(map);
 
       // Fly to the location at a detailed zoom level
       if (DEV_UI) map.flyTo({ center: coords, zoom: 17 });
-      else askOrigin(lat, lon, name);
+      else askOrigin(lat, lon, name, 17);
 
       // Update the search bar text and close the dropdown
       document.getElementById('search-input').value = name;
@@ -9039,6 +9221,7 @@
         const keepPrevious = options.some(option => option.sig === previousSig);
         selectedSig = keepPrevious ? previousSig : options[0].sig;
         selectOption(selectedSig, !keepPrevious);
+        if (!keepPrevious) resetTripListScroll();
         refineWalks(my);
       }
 
@@ -9256,8 +9439,8 @@
             ];
             for (const { k, stop, endpoint } of endpoints.filter((item, index, all) => all.findIndex(other => other.k === item.k) === index)) {
               if (!stop) continue;
-              // Where you GET ON ('from') is always drawn as the bench icon (that is where you wait for the bus);
-              // where you GET OFF ('to') is a bench only if it really is a bench, otherwise the stop icon.
+              // Where you GET ON ('from') is always drawn as the bench icon (where you wait);
+              // where you GET OFF ('to') is always drawn as the stop icon.
               const drawAsBench = routeStopIsBench(stop, endpoint);
               features.push({
                 type: 'Feature',
@@ -10122,13 +10305,20 @@
         sheet.classList.remove('animating');
         sheet.style.height = '';
       }
+      function resetTripListScroll() {
+        const sheet = $('trip-sheet');
+        const list = $('trip-list');
+        if (sheet) sheet.scrollTop = 0;
+        if (list) list.scrollTop = 0;
+      }
       function openSheet() {
         const sheet = $('trip-sheet');
         stopSheetAnimation();
         sheet.classList.add('open');
-        sheet.classList.remove('expanded');
-        sheet.classList.add('collapsed');
+        sheet.classList.remove('collapsed');
+        sheet.classList.add('expanded');
         $('trip-mini').textContent = '';
+        resetTripListScroll();
         updateMapControlsPosition();
       }
       function toggleSheet(force) {
@@ -10144,6 +10334,7 @@
         const startHeight = sheet.getBoundingClientRect().height;
         sheet.classList.toggle('collapsed', shouldCollapse);
         sheet.classList.toggle('expanded', !shouldCollapse);
+        if (!shouldCollapse) resetTripListScroll();
         sheet.style.height = 'auto';
         const endHeight = sheet.getBoundingClientRect().height;
         sheet.style.height = `${startHeight}px`;
@@ -10154,12 +10345,14 @@
           if (token !== sheetAnimationToken) return;
           sheetAnimationFrame = 0;
           sheet.style.height = `${endHeight}px`;
+          if (!shouldCollapse) resetTripListScroll();
         });
         sheetAnimationTimer = window.setTimeout(() => {
           if (token !== sheetAnimationToken) return;
           sheetAnimationTimer = null;
           sheet.style.height = '';
           sheet.classList.remove('animating');
+          if (!shouldCollapse) resetTripListScroll();
           updateMapControlsPosition();
         }, 500);
         updateMapControlsPosition();
@@ -10180,16 +10373,17 @@
         runId++; lastDest = null; lastOriginOv = null; lastResolvedOrigin = null; options = [];
         stopSheetAnimation();
         $('trip-sheet').classList.remove('open');
+        resetTripListScroll();
         updateMapControlsPosition();
         if (map.getSource('trip')) { map.getSource('trip').setData(EMPTY); map.getSource('trip-pts').setData(EMPTY); }
         clearCustomMarker();
       }
-      function askOrigin(lat, lon, name) {
+      function askOrigin(lat, lon, name, zoom = 15) {
         clearTripVisuals();
         pendingDest = { lat, lon, name };
         $('origin-input').value = ''; $('origin-here').classList.remove('active'); $('origin-results').classList.remove('open');
         $('origin-bar').classList.add('open');
-        map.flyTo({ center: [lon, lat], zoom: 15 });
+        map.flyTo({ center: [lon, lat], zoom });
       }
       function chooseCurrent() {
         if (!pendingDest) return;
@@ -10250,6 +10444,7 @@
       }
       function setBody(html) {
         $('trip-list').innerHTML = html;
+        resetTripListScroll();
         if ($('trip-sheet').classList.contains('collapsed')) $('trip-mini').textContent = $('trip-list').textContent;
       }
 
@@ -10294,6 +10489,15 @@
         });
       }
 
+      let chipArrowResizeObserver = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        chipArrowResizeObserver = new ResizeObserver(() => requestAnimationFrame(updateChipsArrows));
+        const tripSheetForArrows = $('trip-sheet');
+        const tripListForArrows = $('trip-list');
+        if (tripSheetForArrows) chipArrowResizeObserver.observe(tripSheetForArrows);
+        if (tripListForArrows) chipArrowResizeObserver.observe(tripListForArrows);
+      }
+
       window.chipsScroll = function (btn, direction) {
         const wrapper = btn.closest('.trip-chips-wrapper');
         const container = wrapper && wrapper.querySelector('.trip-chips');
@@ -10308,6 +10512,63 @@
       };
 
 
+      const STOP_PLACE_LABELS = {
+        bus: {
+          en: { bench: 'bus bench', stop: 'bus stop' },
+          fr: { benchAt: 'au banc de bus', stopAt: "à l'arrêt de bus", benchFrom: 'le banc de bus', stopFrom: "l'arrêt de bus" },
+          ar: { bench: 'مقعد الحافلة', stop: 'موقف الحافلة' }
+        },
+        metro: {
+          en: { bench: 'light métro bench', stop: 'light métro station' },
+          fr: { benchAt: 'au banc du métro léger', stopAt: 'à la station de métro léger', benchFrom: 'le banc du métro léger', stopFrom: 'la station de métro léger' },
+          ar: { bench: 'مقعد المترو الخفيف', stop: 'محطة المترو الخفيف' }
+        },
+        rfr: {
+          en: { bench: 'RFR station bench', stop: 'RFR station' },
+          fr: { benchAt: 'au banc de la station RFR', stopAt: 'à la station RFR', benchFrom: 'le banc de la station RFR', stopFrom: 'la station RFR' },
+          ar: { bench: 'مقعد محطة RFR', stop: 'محطة RFR' }
+        },
+        tgm: {
+          en: { bench: 'TGM station bench', stop: 'TGM station' },
+          fr: { benchAt: 'au banc de la station TGM', stopAt: 'à la station TGM', benchFrom: 'le banc de la station TGM', stopFrom: 'la station TGM' },
+          ar: { bench: 'مقعد محطة TGM', stop: 'محطة TGM' }
+        }
+      };
+      function formatStopWithMode(mode, stop, endpoint, context = 'mini') {
+        const isBench = routeStopIsBench(stop, endpoint);
+        const modeLabels = STOP_PLACE_LABELS[mode] || STOP_PLACE_LABELS.bus;
+        const lang = LANG === 'ar' || LANG === 'fr' ? LANG : 'en';
+        const dict = modeLabels[lang];
+        const lon = _nullish(stop.markerLon, stop.lon);
+        const lat = _nullish(stop.markerLat, stop.lat);
+        const district = routeDistrictAt(Number(lon), Number(lat));
+        const hasPlace = !!district;
+        const placeName = hasPlace ? esc(LANG === 'ar' ? district.ar : district.en) : '';
+        const placeHtml = hasPlace ? `<b><bdi>${placeName}</bdi></b>` : '';
+
+        if (lang === 'ar') {
+          const noun = isBench ? dict.bench : dict.stop;
+          if (context === 'board') {
+            const prep = isBench ? 'من' : 'في';
+            return hasPlace ? `${prep} ${noun} في ${placeHtml}` : `${prep} ${noun}`;
+          }
+          if (context === 'alight') return hasPlace ? `انزل في ${noun} في ${placeHtml}` : `انزل في ${noun}`;
+          return hasPlace ? `${noun} في ${placeName}` : noun;
+        }
+        if (lang === 'fr') {
+          const phrase = context === 'mini'
+            ? (isBench ? dict.benchFrom : dict.stopFrom)
+            : (isBench ? dict.benchAt : dict.stopAt);
+          if (context === 'board') return hasPlace ? `${phrase} à ${placeHtml}` : phrase;
+          if (context === 'alight') return hasPlace ? `descendez ${phrase} à ${placeHtml}` : `descendez ${phrase}`;
+          return hasPlace ? `${phrase} à ${placeName}` : phrase;
+        }
+        const noun = isBench ? dict.bench : dict.stop;
+        if (context === 'board') return hasPlace ? `at ${noun} in ${placeHtml}` : `at ${noun}`;
+        if (context === 'alight') return hasPlace ? `get off at ${noun} in ${placeHtml}` : `get off at ${noun}`;
+        return hasPlace ? `${noun} in ${placeName}` : noun;
+      }
+
       function renderOptions(note) {
         const o0 = options[0];
         $('trip-title').textContent = `${t('to')} ${dispName(o0.ctx.dest.name)}`;
@@ -10317,12 +10578,7 @@
         if (_optional(firstLeg, 'type') === 'walk') {
           const nextPlace = firstLeg.toStop ? fmtStop(firstLeg.toStop, 'to') : esc(dispName(firstLeg.toName)); currentStep = t('collapsed_walk_step', { place: nextPlace });
         } else if (firstLeg) {
-          const isBench = routeStopIsBench(firstLeg.a.stop, 'from');
-          const stationName = fmtStop(firstLeg.a.stop, 'from');
-          // If it's a bench, prepend "bus bench in" (translated for AR/FR/EN)
-          const stationLabel = isBench
-            ? (LANG === 'ar' ? `مقعد الحافلة في ${stationName}` : LANG === 'fr' ? `l'arrêt (banc) à ${stationName}` : `bus bench in ${stationName}`)
-            : stationName;
+          const stationLabel = formatStopWithMode(_optional(firstLeg.dl, 'mode'), firstLeg.a.stop, 'from', 'mini');
           currentStep = t('collapsed_board_step', {
             line: esc(lineLabel(firstLeg.dl)),
             station: stationLabel
@@ -10374,14 +10630,11 @@
           const steps = sel ? `<div class="trip-steps">${o.legs.map((l, legIndex) => l.type === 'walk'
             ? `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">🚶</span><div>${fmtMin(l.sec)} ${t('walk')}<br><small>${t('to')} <b><bdi>${l.toStop ? fmtStop(l.toStop, 'to') : esc(dispName(l.toName))}</bdi></b></small></div></div>`
             : (() => {
-              const isBenchA = routeStopIsBench(l.a.stop, 'from');
-              const isBenchB = routeStopIsBench(l.b.stop, 'to');
-              // Dynamic prefixes for boarding and alighting based on bench vs station
-              const preA = isBenchA ? (LANG === 'ar' ? 'من مقعد محطة الحافلة في' : LANG === 'fr' ? "au banc à" : 'at bus bench in') : (LANG === 'ar' ? 'في' : LANG === 'fr' ? 'à' : 'at');
-              const preB = isBenchB ? (LANG === 'ar' ? 'انزل من مقعد محطة الحافلة في' : LANG === 'fr' ? "descendez au banc à" : 'get off at bus bench in') : (LANG === 'ar' ? 'انزل في' : LANG === 'fr' ? 'descendez à' : 'get off at');
-              return `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">${CFG.MODES[l.dl.mode].icon}</span><div><small>${preA} <b><bdi>${fmtStop(l.a.stop, 'from')}</bdi></b> ${t('board')}<br>
+              const fromText = formatStopWithMode(l.dl.mode, l.a.stop, 'from', 'board');
+              const toText = formatStopWithMode(l.dl.mode, l.b.stop, 'to', 'alight');
+              return `<div class="step" data-route-leg-index="${legIndex}"><span class="ico">${CFG.MODES[l.dl.mode].icon}</span><div><small>${fromText} ${t('board')}<br>
 ${linesList(l)}<br>
-${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
+${toText}</small></div></div>`;
             })()
           ).join('')}</div>` : '';
 
@@ -10399,7 +10652,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
 
         // ── Update scroll arrows after chips render ─────────────────────────
         requestAnimationFrame(updateChipsArrows);
-        setTimeout(updateChipsArrows, 100); // Re-check after layout settles
+        [100, 300, 650].forEach(ms => setTimeout(updateChipsArrows, ms)); // Re-check while the route panel finishes opening
 
         // Attach scroll listeners to all chips containers
         document.querySelectorAll('.trip-chips').forEach(chips => {
@@ -10693,10 +10946,22 @@ ${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
           map.fitBounds(b, { padding: { top: 90, bottom: Math.ceil(sheetHeight + 16), left: 32, right: 32 }, maxZoom: 16, duration: 600 });
         }
       }
+      function scrollToSelectedTripCard() {
+        const list = $('trip-list');
+        if (!list) return;
+        const card = list.querySelector('.trip-card.sel');
+        if (!card) return;
+        const padTop = parseFloat(getComputedStyle(list).paddingTop) || 0;
+        const targetTop = list.scrollTop + (card.getBoundingClientRect().top - list.getBoundingClientRect().top) - padTop;
+        list.scrollTop = Math.max(0, targetTop);
+      }
       function selectOption(sig, fit = true, userChoseRoute = false) {
+        const changedSelection = sig !== selectedSig;
         selectedSig = sig;
         const o = options.find(x => x.sig === sig); if (!o) return;
-        renderOptions(); drawOption(o, fit);
+        renderOptions();
+        if (userChoseRoute && changedSelection) scrollToSelectedTripCard();
+        drawOption(o, fit);
 
         // Stop any running simulation when a route is selected/changed
         stopRouteSimulation(true);
@@ -10788,6 +11053,8 @@ ${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
         options = sortOptions(options, sortPreference);
         selectedSig = options[0].sig;
         selectOption(selectedSig, true);
+        resetTripListScroll();
+        requestAnimationFrame(resetTripListScroll);
         refineWalks(my);          // snap walking legs onto real streets (background)
       }
 
@@ -10903,6 +11170,7 @@ ${preB} <b><bdi>${fmtStop(l.b.stop, 'to')}</bdi></b></small></div></div>`;
               options = sortOptions(options, sortPreference);
               const keep = options.find(o => o.sig === selectedSig) ? selectedSig : options[0].sig;
               selectOption(keep, false);
+              resetTripListScroll();
             }
           };
         }
