@@ -1,12 +1,34 @@
 // Offline 2D renderer for the bundled vector PMTiles archive.
 (function () {
   'use strict';
+  var DEBUG = false; // true = log timings and label traces
   var MAX_LAT = 85.05112878;
+  // Performance logs. In logcat, filter by ATLASPERF. Set PERF=false to turn off.
+  var PERF = true, SLOW_DRAW_MS = 16, JANK_MS = 34;
+  var perfStats={}, perfTimer=0;
+  // One plain string per line: logcat shows objects as [object Object].
+  function perfLog(msg){if(PERF)console.log('ATLASPERF '+msg);}
+  function ms(v){return v.toFixed(1);}
+  function perfStat(name,v){
+    if(!PERF)return;
+    var s=perfStats[name]||(perfStats[name]={n:0,total:0,max:0});
+    s.n++;s.total+=v;if(v>s.max)s.max=v;
+    if(perfTimer)return;
+    perfTimer=setTimeout(function(){
+      perfTimer=0;
+      var names=Object.keys(perfStats).sort(function(a,b){return perfStats[b].total-perfStats[a].total;});
+      perfLog('SUMMARY(ms) '+names.map(function(k){var t=perfStats[k];return k+'[n='+t.n+' avg='+ms(t.total/t.n)+' max='+ms(t.max)+']';}).join(' '));
+      perfStats={};
+    },2000);
+  }
+  if(PERF&&typeof PerformanceObserver!=='undefined'){
+    try{new PerformanceObserver(function(list){list.getEntries().forEach(function(e){perfStat('longtask',e.duration);});}).observe({entryTypes:['longtask']});}catch(e){}
+  }
   var DEG_TO_RAD = Math.PI / 180;
   var RAD_TO_DEG = 180 / Math.PI;
   var MAX_DECODED_TILES = 160;
   var MAX_TILE_BITMAPS = 40;
-  var MAX_TILE_BITMAP_PX = 1024;
+  var MAX_TILE_BITMAP_PX = 1000; // Prefer the reusable pan buffer at zoom 14 on DPR=2 devices.
   var MAX_TILE_BITMAP_PIXELS = 10 * 1024 * 1024;
   var MAX_LABEL_SPRITES = 220;
   var MAX_STALE_REBUILDS_PER_FRAME = 2;
@@ -46,6 +68,51 @@
     for(var i=0;i<coords.length;i++){var a=worldWithN(coords[i],n);pts[i]=[a.x,a.y];}
     try{coords._wpts={n:n,pts:pts};}catch(e){}
     return pts;
+  }
+  // Route coordinates are static far more often than the camera moves. Cache
+  // their Path2D in Mercator world pixels so a pan redraw does not replay every
+  // GeoJSON vertex through JavaScript and Canvas lineTo calls.
+  function cachedRoutePath(coords,n){
+    if(typeof Path2D==='undefined')return null;
+    var cached=coords._atlasRoutePath;
+    if(cached&&cached.n===n)return cached.path;
+    var pts=worldPtsFor(coords,n),path=new Path2D();
+    if(pts.length){
+      path.moveTo(pts[0][0],pts[0][1]);
+      var lastX=pts[0][0],lastY=pts[0][1],lastIndex=pts.length-1;
+      for(var i=1;i<pts.length;i++){
+        var px=pts[i][0],py=pts[i][1];
+        if(i===lastIndex||Math.abs(px-lastX)+Math.abs(py-lastY)>=0.75){
+          path.lineTo(px,py);lastX=px;lastY=py;
+        }
+      }
+    }
+    try{coords._atlasRoutePath={n:n,path:path};}catch(e){}
+    return path;
+  }
+  // Cache line-symbol arrow anchors too. Their spacing is specified in screen
+  // pixels, which equal Mercator world pixels at the current zoom.
+  function cachedRouteArrowAnchors(coords,n,spacing){
+    var key=n+'|'+spacing,cached=coords._atlasArrowAnchors;
+    if(cached&&cached.key===key)return cached.anchors;
+    var pts=worldPtsFor(coords,n),anchors=[];
+    if(pts.length>1){
+      var total=0,next=spacing*0.5;
+      for(var i=1;i<pts.length;i++){
+        var a=pts[i-1],b=pts[i],dx=b[0]-a[0],dy=b[1]-a[1];
+        var len=Math.sqrt(dx*dx+dy*dy);
+        if(!len)continue;
+        var angle=Math.atan2(dy,dx),invLen=1/len;
+        while(next<=total+len){
+          var t=(next-total)*invLen;
+          anchors.push([a[0]+dx*t,a[1]+dy*t,angle]);
+          next+=spacing;
+        }
+        total+=len;
+      }
+    }
+    try{coords._atlasArrowAnchors={key:key,anchors:anchors};}catch(e){}
+    return anchors;
   }
   function Bounds(a,b) {
     this.w=Infinity; this.s=Infinity; this.e=-Infinity; this.n=-Infinity;
@@ -120,6 +187,78 @@
     }
     return layers;
   }
+
+  // Decode vector tiles away from the UI thread when Blob workers are allowed.
+  // The original synchronous decoder remains the compatibility fallback.
+  var tileDecoderWorker=null, tileDecoderWorkerFailed=false;
+  var tileDecodeJobs=Object.create(null), tileDecodeSequence=0;
+  function decodeTileFallback(buffer,callback){
+    var started=performance.now();
+    try{callback(decodeTile(buffer),performance.now()-started,false,null);}
+    catch(error){callback(null,performance.now()-started,false,error);}
+  }
+  function getTileDecoderWorker(){
+    if(tileDecoderWorker||tileDecoderWorkerFailed)return tileDecoderWorker;
+    if(typeof Worker==='undefined'||typeof Blob==='undefined'||typeof URL==='undefined'||!URL.createObjectURL){
+      tileDecoderWorkerFailed=true;perfLog('DECODER mode=main reason=workers-unsupported');return null;
+    }
+    try{
+      var workerSource=[
+        "var decoder=new TextDecoder('utf-8');",
+        'var Reader='+Reader.toString()+';',
+        'Reader.prototype.v='+Reader.prototype.v.toString()+';',
+        'Reader.prototype.bytes='+Reader.prototype.bytes.toString()+';',
+        'Reader.prototype.skip='+Reader.prototype.skip.toString()+';',
+        'var packed='+packed.toString()+';',
+        'var value='+value.toString()+';',
+        'var decodeTile='+decodeTile.toString()+';',
+        "self.onmessage=function(e){var started=performance.now();try{var layers=decodeTile(e.data.buffer);self.postMessage({id:e.data.id,layers:layers,decodeMs:performance.now()-started});}catch(error){self.postMessage({id:e.data.id,error:String(error&&error.message||error)});}};"
+      ].join('\n');
+      var blobUrl=URL.createObjectURL(new Blob([workerSource],{type:'application/javascript'}));
+      var worker=new Worker(blobUrl);
+      worker._atlasBlobUrl=blobUrl;
+      worker.onmessage=function(event){
+        var data=event.data||{},job=tileDecodeJobs[data.id];
+        if(!job)return;
+        delete tileDecodeJobs[data.id];
+        if(data.error)job.callback(null,Number(data.decodeMs)||0,true,new Error(data.error));
+        else job.callback(data.layers,Number(data.decodeMs)||0,true,null);
+      };
+      worker.onerror=function(){
+        tileDecoderWorkerFailed=true;
+        perfLog('DECODER mode=main reason=worker-runtime-failed');
+        try{worker.terminate();}catch(ignore){}
+        if(worker._atlasBlobUrl&&URL.revokeObjectURL)URL.revokeObjectURL(worker._atlasBlobUrl);
+        tileDecoderWorker=null;
+        var ids=Object.keys(tileDecodeJobs);
+        for(var i=0;i<ids.length;i++){
+          var job=tileDecodeJobs[ids[i]];delete tileDecodeJobs[ids[i]];
+          decodeTileFallback(job.buffer,job.callback);
+        }
+      };
+      tileDecoderWorker=worker;
+      perfLog('DECODER mode=worker');
+    }catch(error){
+      tileDecoderWorkerFailed=true;
+      perfLog('DECODER mode=main reason=worker-init-failed');
+    }
+    return tileDecoderWorker;
+  }
+  function decodeTileAsync(buffer,callback){
+    var worker=getTileDecoderWorker();
+    if(!worker){decodeTileFallback(buffer,callback);return;}
+    var id=++tileDecodeSequence;
+    tileDecodeJobs[id]={buffer:buffer,callback:callback};
+    try{
+      // Clone rather than transfer the small compressed buffer so a worker
+      // startup/runtime failure can still fall back without fetching the tile again.
+      worker.postMessage({id:id,buffer:buffer});
+    }catch(error){
+      var job=tileDecodeJobs[id];delete tileDecodeJobs[id];
+      decodeTileFallback(job.buffer,job.callback);
+    }
+  }
+
   function expr(v,p,z,type) {
     if(v===null||v===undefined||typeof v!=='object') return v;
     if(!Array.isArray(v)) {
@@ -240,12 +379,15 @@
     this._panCanvas=null; this._panSwap=null; this._panCtx=null; this._panSwapCtx=null;
     this._panState={valid:false,zoom:-1,bearing:0,styleVersion:0,w:0,h:0,dpr:0,centerX:0,centerY:0,tileSetKey:''};
     this._panSubpixelDirty=false;
+    this._tilesPendingRedraw=false;
     this._viewMargin=0;
     this._glide={valid:false,zoom:-1,bearing:0,styleVersion:0,centerX:0,centerY:0,margin:0,dx:0,dy:0};
     this._pinchView=null;
     this._inertia=null; this._inertiaFrame=0;
     this._glideApplyFrame=0; this._glidePending=null;
     this.hits=[]; this.ready=false;
+    this._pWhy={}; this._pBuilds=0; this._pBuildMs=0; this._pSymMs=0; this._pMode=''; this._pGlides=0; this._pDraws=0; this._watching=false; this._watchUntil=0;
+    this._frameId=0; this._drawn=null; this._wheelTimer=0;
     this._styleVersion=1; this._clamped=false; this._interacting=false; this._pinching=false;
     this.el.innerHTML=''; this.el.style.touchAction='none'; this.el.style.overflow='hidden';
     this._view=document.createElement('canvas');
@@ -348,6 +490,7 @@
   // Apply a compositor glide immediately (used inside rAF: inertia frames).
   CanvasMap.prototype._applyGlideNow=function(dx,dy){
     this._glide.dx=dx;this._glide.dy=dy;this._glidePending=null;
+    this._pGlides++;
     this._view.style.transform='translate3d('+dx+'px,'+dy+'px,0)';
     for(var i=0;i<this.markers.length;i++)this.markers[i].shiftBy(dx,dy);
   };
@@ -383,7 +526,7 @@
     var duration=Math.min(INERTIA_MAX_DURATION,speed/INERTIA_DECELERATION);
     var distX=vx*duration/2,distY=vy*duration/2;
     var self=this,zoom=this.zoom,bearing=this.bearing;
-    var start=world(this.center,zoom);
+    var start=world(this._effectiveCenter(),zoom);
     var bounds=bearing===0?this._computePanBounds(start,zoom):null;
     var cb=1,sb=0;
     if(bearing!==0){var rb=bearing*DEG_TO_RAD;cb=Math.cos(rb);sb=Math.sin(rb);}
@@ -393,6 +536,7 @@
       self._inertia=null;
       self._syncCenterFromGlide();
       self._clamped=false;
+      self._flushPendingTileRedraw();
       self.render();
       self.fire('moveend',{});self.fire('zoomend',{});
     }
@@ -426,7 +570,7 @@
       g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
       self.center=unworld({x:targetX,y:targetY},zoom);
       self._clamped=false;
-      self.render();
+      self.render('fling-past-margin');
       if(done)finish();else self._inertiaFrame=requestAnimationFrame(step);
     }
     this._inertiaFrame=requestAnimationFrame(step);
@@ -500,13 +644,14 @@
     if(!w||!h)return this;
     var d=Math.min(2,window.devicePixelRatio||1);
     if(this.w===w&&this.h===h&&this.dpr===d)return this;
-    var m=(w*d>1400||h*d>2000)?96:128;
+    var m=192; // off-screen padding: fewer redraws while dragging
     var vw=w+m*2,vh=h+m*2;
     this.w=w;this.h=h;this.dpr=d;this._viewMargin=m;this._vw=vw;this._vh=vh;
     this._view.width=Math.round(vw*d);this._view.height=Math.round(vh*d);
     this._view.style.left=-m+'px';this._view.style.top=-m+'px';
     this._view.style.width=vw+'px';this._view.style.height=vh+'px';
     this._view.style.transform='translate3d(0px,0px,0)';
+    perfLog('DEVICE view='+w+'x'+h+' dpr='+d+' buffer='+this._view.width+'x'+this._view.height);
     this.canvas.width=Math.round(w*d);this.canvas.height=Math.round(h*d);
     this._cancelInertia();
     this._glide.valid=false;this._glide.dx=0;this._glide.dy=0;
@@ -536,6 +681,11 @@
       var zScale=Math.pow(2,self.zoom-pv.zoom);
       var rot=(pv.bearing-self.bearing);
       self._view.style.transform='translate3d(0px,0px,0) rotate('+rot+'deg) scale('+zScale+')';
+      // Keep DOM markers in sync with the rotating canvas during pinch so they
+      // don't lag behind the map rotation.
+      for(var i=0;i<self.markers.length;i++){
+        self.markers[i].update(function(p){return self.project(p);});
+      }
     }
     function sample(t,x,y){
       samples.push({t:t,x:x,y:y});
@@ -543,6 +693,7 @@
       if(samples.length>12)samples.shift();
     }
     this.canvas.addEventListener('pointerdown',function(e){
+      self._watch('touch');
       self._cancelInertia();
       self._syncCenterFromGlide();
       samples.length=0;
@@ -598,7 +749,7 @@
           // Crossed margin: sync center and recenter the buffer with fresh margin.
           g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
           self.center=unworld({x:drag.c.x-dx,y:drag.c.y-dy},self.zoom);
-          self._clamped=false;self.render();
+          self._clamped=false;self.render('drag-past-margin');
         } else {
           var rr=self.bearing*DEG_TO_RAD,co=Math.cos(rr),si=Math.sin(rr);
           var wx=dx*co-dy*si,wy=dx*si+dy*co;
@@ -606,15 +757,23 @@
           sample(performance.now(),dScreenX,dScreenY);
           // Pure GPU compositor glide for rotated map too.
           if(g.valid&&g.bearing===self.bearing&&g.zoom===self.zoom&&g.styleVersion===self._styleVersion){
+            // Rebase the finger's total displacement against the latest buffer
+            // center. After a recenter, drag.p remains the original pointerdown
+            // point, so using dScreenX/dScreenY directly would exceed the margin
+            // forever and force a full redraw for every subsequent pointermove.
+            var targetX=drag.c.x-wx,targetY=drag.c.y-wy;
+            var worldDX=g.centerX-targetX,worldDY=g.centerY-targetY;
+            var relX=worldDX*co+worldDY*si;
+            var relY=-worldDX*si+worldDY*co;
             var rlim=g.margin-20;
-            if(Math.abs(dScreenX)<=rlim&&Math.abs(dScreenY)<=rlim){
-              self._applyGlide(dScreenX,dScreenY);
+            if(Math.abs(relX)<=rlim&&Math.abs(relY)<=rlim){
+              self._applyGlide(relX,relY);
               return;
             }
           }
           g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
           self.center=unworld({x:drag.c.x-wx,y:drag.c.y-wy},self.zoom);
-          self._clamped=false;self.render();
+          self._clamped=false;self.render('rotated-drag');
         }
       }
     });
@@ -627,9 +786,10 @@
         var hadGlide=self._glide.dx!==0||self._glide.dy!==0;
         self._interacting=false;self._pinching=false;
         self._pinchView=null;
-        if(!moved&&e.type==='pointerup')self.fire('click',{point:p,lngLat:self.unproject(p),originalEvent:e});
-        else {
-          if(hadGlide)self._syncCenterFromGlide();
+        if(!moved&&e.type==='pointerup'){
+          self.fire('click',{point:p,lngLat:self.unproject(p),originalEvent:e});
+          if(self._flushPendingTileRedraw())self.render();
+        } else {
           var fling=false;
           if(!wasPinching&&e.type==='pointerup'&&samples.length>=2){
             var nowT=performance.now(),lastS=samples[samples.length-1];
@@ -639,7 +799,9 @@
             }
           }
           if(!fling){
-            if(wasPinching||self._panSubpixelDirty||hadGlide){
+            if(hadGlide)self._syncCenterFromGlide();
+            var hadTileUpdates=self._flushPendingTileRedraw();
+            if(wasPinching||self._panSubpixelDirty||hadGlide||hadTileUpdates){
               self._panSubpixelDirty=false;
               if(wasPinching){self._panState.valid=false;self._glide.valid=false;}
               self.render();
@@ -664,10 +826,69 @@
       }
     }
     this.canvas.addEventListener('pointerup',end);this.canvas.addEventListener('pointercancel',end);
-    this.canvas.addEventListener('wheel',function(e){e.preventDefault();self.jumpTo({zoom:self.zoom+(e.deltaY<0?1:-1)});},{passive:false});
+    this.canvas.addEventListener('wheel',function(e){e.preventDefault();self._wheelZoom(e);},{passive:false});
     window.addEventListener('resize',function(){self.resize();});
   };
-  CanvasMap.prototype.render=function(){var self=this;if(this.frame)return;this.frame=requestAnimationFrame(function(){self.frame=0;self.draw();});};
+  // Zoom toward the cursor. Scale the already-drawn canvas while the wheel is
+  // moving, and repaint sharply only when it pauses (or has scaled too far).
+  CanvasMap.prototype._wheelZoom=function(e){
+    var self=this;
+    this._watch('wheel');
+    this._cancelInertia();
+    this._syncCenterFromGlide();
+    var px=e.deltaY*(e.deltaMode===1?40:e.deltaMode===2?800:1);
+    var dz=Math.max(-0.5,Math.min(0.5,-px*(e.ctrlKey?0.01:1/300)));
+    var rect=this.canvas.getBoundingClientRect();
+    var p={x:e.clientX-rect.left,y:e.clientY-rect.top};
+    var anchor=this.unproject(p);
+    this.zoom=Math.max(2,Math.min(24,this.zoom+dz));
+    var a=world(anchor,this.zoom),r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);
+    var ox=p.x-this.w/2,oy=p.y-this.h/2;
+    this.center=unworld({x:a.x-(ox*co-oy*si),y:a.y-(ox*si+oy*co)},this.zoom);
+    this._clamped=false;this.clamp();
+    this._glide.valid=false;
+    var d=this._drawn;
+    if(d){
+      var now=world(this.center,d.zoom),was=world(d.center,d.zoom);
+      var wx=now.x-was.x,wy=now.y-was.y,k=Math.pow(2,this.zoom-d.zoom);
+      var sx=wx*co+wy*si,sy=-wx*si+wy*co;
+      this._view.style.transform='translate3d('+(-sx*k)+'px,'+(-sy*k)+'px,0) scale('+k+')';
+      for(var i=0;i<this.markers.length;i++)this.markers[i].update(function(q){return self.project(q);});
+    }
+    if(!d||Math.abs(this.zoom-d.zoom)>0.6)this.render('wheel-zooming');
+    clearTimeout(this._wheelTimer);
+    this._wheelTimer=setTimeout(function(){self.render('wheel-end');self.fire('moveend',{});self.fire('zoomend',{});},120);
+  };
+  // Measures real frame gaps during a gesture. This also catches GPU/raster
+  // stalls that the JavaScript timings inside draw() cannot see.
+  CanvasMap.prototype._watch=function(kind){
+    this._watchUntil=performance.now()+300;
+    if(!PERF||this._watching)return;
+    this._watching=true;
+    var self=this,start=performance.now(),prev=start,frames=0,janks=0,worst=0;
+    this._pGlides=0;this._pDraws=0;
+    function tick(){
+      var t=performance.now(),gap=t-prev;prev=t;frames++;
+      if(gap>worst)worst=gap;
+      if(gap>JANK_MS){janks++;perfStat('jankGap',gap);perfLog('JANK gap='+ms(gap)+'ms during='+kind+' zoom='+self.zoom.toFixed(2));}
+      if(self._interacting||self._inertia||t<self._watchUntil){requestAnimationFrame(tick);return;}
+      self._watching=false;
+      perfLog('GESTURE '+kind+' fps='+ms(frames*1000/Math.max(1,t-start))+' jankFrames='+janks+'/'+frames+' worstGap='+ms(worst)+'ms fullRedraws='+self._pDraws+' cheapGlides='+self._pGlides);
+    }
+    requestAnimationFrame(tick);
+  };
+  CanvasMap.prototype.render=function(why){
+    var self=this;
+    if(PERF)this._pWhy[why||'other']=1;
+    if(this.frame)return;
+    var queued=performance.now();
+    this.frame=requestAnimationFrame(function(){
+      self.frame=0;
+      var wait=performance.now()-queued;
+      if(wait>JANK_MS)perfLog('BLOCKED redraw waited '+ms(wait)+'ms for the main thread');
+      self.draw();
+    });
+  };
   CanvasMap.prototype._touchLRU=function(order,key){
     var idx=order.indexOf(key);
     if(idx>=0){if(idx!==order.length-1){order.splice(idx,1);order.push(key);}}
@@ -681,30 +902,62 @@
     }
     if(!this.pending[key]&&this.archive){
       this.pending[key]=true;
+      var asked=performance.now();
       this.archive.getZxy(z,x,y).then(function(t){
-        if(!t){self.cache[key]=false;return;}
-        self.cache[key]=decodeTile(t.data);
-        self._touchLRU(self.tileOrder,key);
-        self._glide.valid=false;
-        self.render();
-        while(self.tileOrder.length>MAX_DECODED_TILES){
-          var oldKey=self.tileOrder.shift();
-          delete self.cache[oldKey];
-          delete self.pending[oldKey];
-          if(self.tileBitmaps[oldKey]){
-            delete self.tileBitmaps[oldKey];
-            var bi=self.tileBitmapOrder.indexOf(oldKey);
-            if(bi>=0)self.tileBitmapOrder.splice(bi,1);
+        if(!t){self.cache[key]=false;delete self.pending[key];return;}
+        var got=performance.now();
+        decodeTileAsync(t.data,function(decoded,decodeMs,workerUsed,decodeError){
+          var decodeDeliveryMs=performance.now()-got;
+          perfStat('tileFetch',got-asked);
+          perfStat(workerUsed?'tileDecodeWorker':'tileDecodeMain',decodeMs);
+          if(workerUsed)perfStat('tileDecodeDelivery',decodeDeliveryMs);
+          if(decodeError){
+            console.warn('[Atlas Canvas] tile decode '+key+': '+decodeError.message);
+            self.cache[key]=false;delete self.pending[key];return;
           }
-          delete self._symCache[oldKey];
-        }
-      }).catch(function(e){console.warn('[Atlas Canvas] '+e.message);});
+          self.cache[key]=decoded;
+          if(decodeMs>SLOW_DRAW_MS)perfLog('SLOWDECODE '+key+' decode='+ms(decodeMs)+'ms thread='+(workerUsed?'worker':'main')+' size='+Math.round(t.data.byteLength/1024)+'KB');
+          self._touchLRU(self.tileOrder,key);
+          delete self.pending[key];
+          if(DEBUG)console.log('[canvas] decoded tile',key,workerUsed?'(worker)':'(main)');
+          // Don't interrupt a live gesture with a full geometry rebuild. The
+          // visible buffer remains a coherent snapshot until the gesture ends.
+          if(self._interacting||self._inertia){
+            self._tilesPendingRedraw=true;
+          }else{
+            // A newly decoded tile may occupy pixels inside the old pan buffer,
+            // not just an exposed edge, so rebuild the base buffer once.
+            self._glide.valid=false;
+            self._panState.valid=false;
+            self.render('tile-loaded');
+          }
+          while(self.tileOrder.length>MAX_DECODED_TILES){
+            var oldKey=self.tileOrder.shift();
+            delete self.cache[oldKey];
+            delete self.pending[oldKey];
+            if(self.tileBitmaps[oldKey]){
+              delete self.tileBitmaps[oldKey];
+              var bi=self.tileBitmapOrder.indexOf(oldKey);
+              if(bi>=0)self.tileBitmapOrder.splice(bi,1);
+            }
+            delete self._symCache[oldKey];
+          }
+        });
+      }).catch(function(e){delete self.pending[key];console.warn('[Atlas Canvas] '+e.message);});
     }
     return null;
+  };
+  CanvasMap.prototype._flushPendingTileRedraw=function(){
+    if(!this._tilesPendingRedraw)return false;
+    this._tilesPendingRedraw=false;
+    this._glide.valid=false;
+    this._panState.valid=false;
+    return true;
   };
   CanvasMap.prototype._getTileSymbols=function(key,data,z,zoomKey){
     var cached=this._symCache[key];
     if(cached&&cached.styleVersion===this._styleVersion&&cached.zoomKey===zoomKey)return cached.symbols;
+    var symStart=performance.now();
     this._syncLayerLists();
     var symLayers=this._omtSymLayers,symbols=[];
     var i,j,l,fs,f,p;
@@ -757,6 +1010,7 @@
       }
     }
     this._symCache[key]={styleVersion:this._styleVersion,zoomKey:zoomKey,symbols:symbols};
+    this._pSymMs+=performance.now()-symStart;
     return symbols;
   };
   CanvasMap.prototype._getLabelSprite=function(text,textSize,textColor,haloColor,haloWidth,dpr){
@@ -879,13 +1133,17 @@
       if(e)totalPx+=e.px;
     }
     while(this.tileBitmapOrder.length>MAX_TILE_BITMAPS||totalPx>MAX_TILE_BITMAP_PIXELS){
-      var evictKey=this.tileBitmapOrder.shift();
+      var evictKey=this.tileBitmapOrder[0];
       var ev=this.tileBitmaps[evictKey];
+      // Oldest first: once we reach a bitmap still on screen, stop evicting.
+      if(ev&&ev.frame>=this._frameId-1)break;
+      this.tileBitmapOrder.shift();
       if(ev)totalPx-=ev.px;
       delete this.tileBitmaps[evictKey];
     }
   };
   CanvasMap.prototype._buildTileBitmap=function(key,data,z,zoomKey,size,reuseEntry){
+    var buildStart=performance.now();
     this._syncLayerLists();
     var bmW=Math.max(1,Math.round(size*(this.dpr||1)));
     var bmCanvas=(reuseEntry&&reuseEntry.canvas)||document.createElement('canvas');
@@ -899,8 +1157,9 @@
     bctx.fillStyle=this._bgColor;
     bctx.fillRect(0,0,size,size);
     this._drawVectorGeomLayerSet(bctx,data,z,zoomKey,size,undefined,undefined,undefined,undefined,true);
+    this._pBuilds++;this._pBuildMs+=performance.now()-buildStart;
     var symbols=this._getTileSymbols(key,data,z,zoomKey);
-    var entry={canvas:bmCanvas,ctx:bctx,styleVersion:this._styleVersion,zoomKey:zoomKey,size:size,px:bmW*bmW,symbols:symbols};
+    var entry={canvas:bmCanvas,ctx:bctx,styleVersion:this._styleVersion,zoomKey:zoomKey,size:size,px:bmW*bmW,symbols:symbols,frame:this._frameId};
     this.tileBitmaps[key]=entry;
     this._touchLRU(this.tileBitmapOrder,key);
     this._evictTileBitmaps();
@@ -924,26 +1183,43 @@
       this._panState.valid=false;
     }
   };
-  CanvasMap.prototype._paintVectorRect=function(pctx,tiles,z,zoom,size,dpr,margin,rx,ry,rw,rh){
+  function inverseRotatedBounds(x0,y0,x1,y1,cx,cy,angle){
+    if(!angle)return {minX:x0,minY:y0,maxX:x1,maxY:y1};
+    var co=Math.cos(angle),si=Math.sin(angle);
+    var corners=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+    var minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for(var i=0;i<4;i++){
+      var dx=corners[i][0]-cx,dy=corners[i][1]-cy;
+      var x=cx+dx*co+dy*si,y=cy-dx*si+dy*co;
+      if(x<minX)minX=x;if(x>maxX)maxX=x;
+      if(y<minY)minY=y;if(y>maxY)maxY=y;
+    }
+    return {minX:minX,minY:minY,maxX:maxX,maxY:maxY};
+  }
+  CanvasMap.prototype._paintVectorRect=function(pctx,tiles,z,zoom,size,dpr,margin,rx,ry,rw,rh,hasBearing,br,w,h){
     if(rw<=0||rh<=0)return;
     pctx.save();
     pctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+    // The dirty rectangle is in the pan buffer's screen coordinate system.
+    // Keep this clip fixed while the map-space geometry is rotated underneath it.
     pctx.beginPath();
     pctx.rect(rx,ry,rw,rh);
     pctx.clip();
     pctx.fillStyle=this._bgColor;
     pctx.fillRect(rx,ry,rw,rh);
+    if(hasBearing){pctx.translate(w/2,h/2);pctx.rotate(br);pctx.translate(-w/2,-h/2);}
+    var bounds=inverseRotatedBounds(rx,ry,rx+rw,ry+rh,w/2,h/2,hasBearing?br:0);
     for(var i=0;i<tiles.length;i++){
       var t=tiles[i];
-      var tx0=Math.max(rx,t.x),ty0=Math.max(ry,t.y);
-      var tx1=Math.min(rx+rw,t.x+size),ty1=Math.min(ry+rh,t.y+size);
+      var tx0=Math.max(bounds.minX,t.x),ty0=Math.max(bounds.minY,t.y);
+      var tx1=Math.min(bounds.maxX,t.x+size),ty1=Math.min(bounds.maxY,t.y+size);
       if(tx1<=tx0||ty1<=ty0)continue;
       pctx.save();
       pctx.translate(t.x,t.y);
       pctx.beginPath();
       pctx.rect(tx0-t.x,ty0-t.y,tx1-tx0,ty1-ty0);
       pctx.clip();
-      this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,tx0-t.x,ty0-t.y,tx1-t.x,ty1-t.y,false);
+      this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,tx0-t.x,ty0-t.y,tx1-t.x,ty1-t.y,true);
       pctx.restore();
     }
     pctx.restore();
@@ -967,13 +1243,17 @@
       ctx.translate(w/2+shiftX,h/2+shiftY);
       if(br-(-st.bearing*DEG_TO_RAD))ctx.rotate(br-(-st.bearing*DEG_TO_RAD));
       ctx.scale(zScale,zScale);
+      this._pMode='vector-pinch';
       ctx.drawImage(panCanvas,-vw/2,-vh/2,vw,vh);
       ctx.restore();
       return;
     }
-    var canShift=!hasBearing&&st.valid&&!st.hasBearing&&st.zoom===zoom&&st.styleVersion===this._styleVersion&&st.w===vw&&st.h===vh&&st.dpr===dpr&&st.tileSetKey===tileSetKey;
+    var canShift=st.valid&&st.hasBearing===hasBearing&&st.zoom===zoom&&st.bearing===this.bearing&&st.styleVersion===this._styleVersion&&st.w===vw&&st.h===vh&&st.dpr===dpr;
     if(canShift){
-      var exactDX=(st.centerX-centerW.x)*dpr,exactDY=(st.centerY-centerW.y)*dpr;
+      var worldDX=st.centerX-centerW.x,worldDY=st.centerY-centerW.y;
+      var rotCo=hasBearing?Math.cos(br):1,rotSi=hasBearing?Math.sin(br):0;
+      var exactDX=(worldDX*rotCo-worldDY*rotSi)*dpr;
+      var exactDY=(worldDX*rotSi+worldDY*rotCo)*dpr;
       var pxDX=Math.round(exactDX),pxDY=Math.round(exactDY);
       if(Math.abs(pxDX)<pw*0.6&&Math.abs(pxDY)<ph*0.6){
         this._panSubpixelDirty=Math.abs(exactDX-pxDX)>0.05||Math.abs(exactDY-pxDY)>0.05;
@@ -987,23 +1267,30 @@
           this._panCanvas=swap;this._panSwap=panCanvas;
           this._panCtx=sctx;this._panSwapCtx=pctx;
           panCanvas=this._panCanvas;pctx=this._panCtx;
-          st.centerX-=pxDX/dpr;st.centerY-=pxDY/dpr;
+          // Convert the rounded screen-space copy back into world-space center
+          // movement so subsequent subpixel shifts remain stable when rotated.
+          var roundedX=pxDX/dpr,roundedY=pxDY/dpr;
+          st.centerX-=roundedX*rotCo+roundedY*rotSi;
+          st.centerY-=(-roundedX*rotSi+roundedY*rotCo);
           var pad=2/dpr;
-          var dxCss=pxDX/dpr,dyCss=pxDY/dpr;
-          // Render ONLY the 1-2 newly exposed edge strips at full native DPR.
+          var dxCss=roundedX,dyCss=roundedY;
+          // Only the newly exposed edge strips are vector-rasterized. This path
+          // now also works for rotated maps instead of forcing vector-FULL.
           if(dxCss>0){
-            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,minX,minY,dxCss+pad,vh);
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,minX,minY,dxCss+pad,vh,hasBearing,br,w,h);
           } else if(dxCss<0){
-            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,maxX+dxCss-pad,minY,-dxCss+pad,vh);
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,maxX+dxCss-pad,minY,-dxCss+pad,vh,hasBearing,br,w,h);
           }
           if(dyCss>0){
             var hx0=dxCss>0?minX+dxCss:minX,hx1=dxCss<0?maxX+dxCss:maxX;
-            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,hx0,minY,hx1-hx0,dyCss+pad);
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,hx0,minY,hx1-hx0,dyCss+pad,hasBearing,br,w,h);
           } else if(dyCss<0){
             var bx0=dxCss>0?minX+dxCss:minX,bx1=dxCss<0?maxX+dxCss:maxX;
-            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,bx0,maxY+dyCss-pad,bx1-bx0,-dyCss+pad);
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,bx0,maxY+dyCss-pad,bx1-bx0,-dyCss+pad,hasBearing,br,w,h);
           }
         }
+        st.tileSetKey=tileSetKey;
+        this._pMode='vector-strips';
         ctx.setTransform(1,0,0,1,0,0);
         ctx.drawImage(panCanvas,0,0);
         ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
@@ -1011,27 +1298,31 @@
       }
     }
     // Full crisp native-DPR vector redraw into the pan buffer.
+    this._pMode='vector-FULL';
     pctx.save();
     pctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
     pctx.fillStyle=this._bgColor;
     pctx.fillRect(minX,minY,vw,vh);
-    if(hasBearing){pctx.translate(w/2,h/2);pctx.rotate(br);pctx.translate(-w/2,-h/2);}
+    if(hasBearing){
+      pctx.translate(w/2,h/2);
+      pctx.rotate(br);
+      pctx.translate(-w/2,-h/2);
+    }
+    // Rotating the viewport expands its axis-aligned map-space bounds. Cull
+    // against that conservative box rather than processing every feature in
+    // every visible tile on each redraw.
+    var geomBounds=inverseRotatedBounds(minX,minY,maxX,maxY,w/2,h/2,hasBearing?br:0);
     for(var ti=0;ti<tiles.length;ti++){
       var t=tiles[ti];
+      var cx0=Math.max(0,geomBounds.minX-t.x),cy0=Math.max(0,geomBounds.minY-t.y);
+      var cx1=Math.min(size,geomBounds.maxX-t.x),cy1=Math.min(size,geomBounds.maxY-t.y);
+      if(cx1<=cx0||cy1<=cy0)continue;
       pctx.save();
       pctx.translate(t.x,t.y);
       pctx.beginPath();
-      pctx.rect(0,0,size,size);
+      pctx.rect(cx0,cy0,cx1-cx0,cy1-cy0);
       pctx.clip();
-      if(hasBearing){
-        // Reuse cached tile-local Path2D so a full repaint at a fixed zoom does
-        // not rebuild every MVT geometry from coordinate arrays.
-        this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,undefined,undefined,undefined,undefined,true);
-      } else {
-        var cx0=Math.max(0,minX-t.x),cy0=Math.max(0,minY-t.y);
-        var cx1=Math.min(size,maxX-t.x),cy1=Math.min(size,maxY-t.y);
-        if(cx1>cx0&&cy1>cy0)this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,cx0,cy0,cx1,cy1,true);
-      }
+      this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,cx0,cy0,cx1,cy1,true);
       pctx.restore();
     }
     pctx.restore();
@@ -1045,6 +1336,8 @@
   };
   CanvasMap.prototype.draw=function(){
     var ctx=this._vctx;if(!ctx||!this.w||!this.h)return;
+    var pStart=performance.now();
+    this._pBuilds=0;this._pBuildMs=0;this._pSymMs=0;this._pMode='bitmap';this._pDraws++;
     // Bake any in-flight glide offset into the center so an async redraw (tile
     // load, style change) keeps the map at its current visual position.
     this._syncCenterFromGlide();
@@ -1054,12 +1347,15 @@
     if(!this._clamped)this.clamp();
     this._syncLayerLists();
     this.hits.length=0;
+    this._frameId++;
     var self=this,w=this.w,h=this.h,halfW=w/2,halfH=h/2;
     var margin=this._viewMargin||0,vw=this._vw||w,vh=this._vh||h;
     var minVX=-margin,minVY=-margin,maxVX=w+margin,maxVY=h+margin;
     var zoom=this.zoom,worldN=512*Math.pow(2,zoom);
     var centerW=worldWithN(this.center,worldN);
-    var bearing=this.bearing,hasBearing=bearing!==0;
+    var bearing=this.bearing;
+    if(bearing<0.01||bearing>359.99){bearing=0;this.bearing=0;}
+    var hasBearing=bearing!==0;
     var br=-bearing*DEG_TO_RAD,bco=hasBearing?Math.cos(br):1,bsi=hasBearing?Math.sin(br):0;
     // Project an already-cached world [x,y] (no per-point Mercator trig).
     function projWorld(a){
@@ -1112,7 +1408,7 @@
     var khalifaTraceReports=this._khalifaTraceReports||(this._khalifaTraceReports=Object.create(null));
     var khalifaTraceCount=this._khalifaTraceCount||0;
     function traceNamedPlaceLabel(target,text,layerId,x,y,action,properties,textField){
-      if(!target||khalifaTraceCount>=50)return;
+      if(!DEBUG||!target||khalifaTraceCount>=50)return;
       var geo=self.unproject({x:x,y:y}),point=geo.lat.toFixed(5)+','+geo.lng.toFixed(5);
       var key=target+'|'+layerId+'|'+text+'|'+point+'|'+action;
       if(khalifaTraceReports[key])return;
@@ -1137,7 +1433,7 @@
           var distSq=dx*dx+dy*dy;
           if(distSq<radiusSq){
             var reportKey=prefixKey+nearby[i].layer+'|'+layerId;
-            if(!duplicateReports[reportKey]&&duplicateReportCount<40){
+            if(DEBUG&&!duplicateReports[reportKey]&&duplicateReportCount<40){
               duplicateReports[reportKey]=true;duplicateReportCount++;
               console.warn('[Atlas Canvas] overlapping place label skipped '+JSON.stringify({name:rawText,firstLayer:nearby[i].layer,duplicateLayer:layerId,distancePx:Math.round(Math.sqrt(distSq)),screen:[Math.round(x),Math.round(y)]}));
             }
@@ -1155,6 +1451,7 @@
     var left=cx-halfW/scale,top=cy-halfH/scale,size=256*scale;
     var dpr=this.dpr||1;
     var useDirectVector=size*dpr>MAX_TILE_BITMAP_PX;
+    if(DEBUG)console.log('[canvas] useDirectVector=',useDirectVector,'dpr=',dpr,'size=',size,'tilesW=',tileCount,'tilesH=',tileCount);
     if(!useDirectVector){
       ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
       ctx.fillStyle=this._bgColor;
@@ -1164,12 +1461,13 @@
     var xStart=Math.floor((left-margin/scale)/256),xEnd=Math.floor((left+(w+margin)/scale)/256);
     var yStart=Math.floor((top-margin/scale)/256),yEnd=Math.floor((top+(h+margin)/scale)/256);
     var tileKeys=useDirectVector?[]:null;
+    var t0=performance.now(),pMissing=0;
     for(var tx=xStart;tx<=xEnd;tx++)
       for(var ty=yStart;ty<=yEnd;ty++){
         if(tx<0||ty<0||tx>=tileCount||ty>=tileCount)continue;
         var key='v'+z+'/'+tx+'/'+ty;
         var tile=this.tile(z,tx,ty);
-        if(!tile)continue;
+        if(!tile){if(tile===null)pMissing++;continue;}
         if(useDirectVector){
           tileKeys.push(key);
           tiles.push({data:tile,symbols:this._getTileSymbols(key,tile,z,zoomKey),x:(tx*256-left)*scale,y:(ty*256-top)*scale});
@@ -1177,9 +1475,11 @@
           var bm=this.tileBitmaps[key];
           var stale=!bm||bm.styleVersion!==this._styleVersion||bm.zoomKey!==zoomKey;
           if(!bm||bm.styleVersion!==this._styleVersion){
+            if(DEBUG)console.log('[canvas] rebuilding tile bitmap for',key);
             bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
           } else if(stale){
             if(!this._pinching&&staleRebuilds<MAX_STALE_REBUILDS_PER_FRAME){
+              if(DEBUG)console.log('[canvas] stale rebuild tile bitmap',key);
               bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
               staleRebuilds++;
             } else {
@@ -1188,9 +1488,13 @@
           } else {
             this._touchLRU(this.tileBitmapOrder,key);
           }
+          bm.frame=this._frameId;
           tiles.push({bm:bm,symbols:bm.symbols,x:(tx*256-left)*scale,y:(ty*256-top)*scale});
         }
       }
+    if(DEBUG)console.log('[canvas] tile count=',tiles.length,'staleRebuilds=',staleRebuilds,'needsRefinement=',needsRefinement);
+
+    var pTiles=performance.now();
 
     // 1. Render map geometry at full native DPR:
     //    - zoom <= 14 (dpr=2) / <= 15 (dpr=1): full-res per-tile bitmap blits
@@ -1213,6 +1517,7 @@
         }
       }
     }
+    var pGeom=performance.now();
 
     // 2. Draw cached tile symbols/labels via crisp DPR label sprites (no per-frame strokeText).
     var spriteReady=this.spriteImage&&this.spriteImage.complete&&this.spriteImage.naturalWidth;
@@ -1258,7 +1563,10 @@
     }
     if(hasBearing)ctx.restore();
 
+    var pLabels=performance.now();
+
     // 3. Draw GeoJSON overlays (routes, arrows, dynamic markers/labels).
+    var routeLineMs=0,routeArrowMs=0;
     var geoLayers=this._geoLayers;
     for(var gi=0;gi<geoLayers.length;gi++){
       var l=geoLayers[gi];
@@ -1271,32 +1579,48 @@
         if(!f.geometry||l.filter&&!expr(l.filter,f.properties||{},zoom,0))continue;
         var g=f.geometry,props=f.properties||{},color=expr(p['line-color']||p['circle-color']||p['text-color'],props,zoom,0)||'#2563eb';
         if(g.type==='LineString'&&l.type==='line'){
-          ctx.beginPath();
-          var wpts=worldPtsFor(g.coordinates,worldN);
-          var prevLX=NaN,prevLY=NaN,lastIdx=wpts.length-1;
-          for(var li=0;li<=lastIdx;li++){
-            // Inline projection: avoid a per-vertex object allocation on every
-            // recenter (long routes otherwise churn the young generation).
-            var wp=wpts[li],ddx=wp[0]-centerW.x,ddy=wp[1]-centerW.y,lx,ly;
-            if(!hasBearing){lx=ddx+halfW;ly=ddy+halfH;}
-            else{lx=ddx*bco-ddy*bsi+halfW;ly=ddx*bsi+ddy*bco+halfH;}
-            if(!li){ctx.moveTo(lx,ly);prevLX=lx;prevLY=ly;}
-            else if(li===lastIdx||Math.abs(lx-prevLX)+Math.abs(ly-prevLY)>=0.75){
-              ctx.lineTo(lx,ly);prevLX=lx;prevLY=ly;
+          var routeLineStart=performance.now();
+          var routePath=cachedRoutePath(g.coordinates,worldN);
+          var lineW=Number(p['line-width'])||4;
+          var lineDash=!!p['line-dasharray'];
+          var lineOpacity=p['line-opacity']===undefined?1:p['line-opacity'];
+          if(routePath){
+            // Map world-space route vertices to the visible Canvas buffer in a
+            // single affine transform; the Path2D itself survives camera pans.
+            ctx.save();
+            ctx.setTransform(dpr*bco,dpr*bsi,-dpr*bsi,dpr*bco,
+              dpr*(margin+halfW-centerW.x*bco+centerW.y*bsi),
+              dpr*(margin+halfH-centerW.x*bsi-centerW.y*bco));
+            ctx.strokeStyle=color;ctx.lineWidth=lineW;ctx.lineJoin='round';ctx.lineCap='round';
+            if(lineDash)ctx.setLineDash([4,5]);
+            if(lineOpacity!==1)ctx.globalAlpha=lineOpacity;
+            ctx.stroke(routePath);
+            ctx.restore();
+          }else{
+            // Compatibility fallback for WebViews without Path2D.
+            ctx.beginPath();
+            var wpts=worldPtsFor(g.coordinates,worldN);
+            var prevLX=NaN,prevLY=NaN,lastIdx=wpts.length-1;
+            for(var li=0;li<=lastIdx;li++){
+              var wp=wpts[li],ddx=wp[0]-centerW.x,ddy=wp[1]-centerW.y,lx,ly;
+              if(!hasBearing){lx=ddx+halfW;ly=ddy+halfH;}
+              else{lx=ddx*bco-ddy*bsi+halfW;ly=ddx*bsi+ddy*bco+halfH;}
+              if(!li){ctx.moveTo(lx,ly);prevLX=lx;prevLY=ly;}
+              else if(li===lastIdx||Math.abs(lx-prevLX)+Math.abs(ly-prevLY)>=0.75){ctx.lineTo(lx,ly);prevLX=lx;prevLY=ly;}
             }
+            ctx.strokeStyle=color;ctx.lineWidth=lineW;ctx.lineJoin='round';ctx.lineCap='round';
+            if(lineDash)ctx.setLineDash([4,5]);
+            if(lineOpacity!==1)ctx.globalAlpha=lineOpacity;
+            ctx.stroke();
+            if(lineDash)ctx.setLineDash([]);
+            if(lineOpacity!==1)ctx.globalAlpha=1;
           }
-          ctx.strokeStyle=color;ctx.lineWidth=Number(p['line-width'])||4;ctx.lineJoin='round';ctx.lineCap='round';
-          var hasLineDash=!!p['line-dasharray'];
-          if(hasLineDash)ctx.setLineDash([4,5]);
-          var lOp=p['line-opacity']===undefined?1:p['line-opacity'];
-          if(lOp!==1)ctx.globalAlpha=lOp;
-          ctx.stroke();
-          if(hasLineDash)ctx.setLineDash([]);
-          if(lOp!==1)ctx.globalAlpha=1;
+          routeLineMs+=performance.now()-routeLineStart;
         }
         // Canvas fallback support for MapLibre's symbol-placement: line. Route
         // arrows follow the projected path and keep the direction of travel.
         if((g.type==='LineString'||g.type==='MultiLineString')&&l.type==='symbol'&&layout['symbol-placement']==='line'){
+          var routeArrowStart=performance.now();
           var paths=g.type==='LineString'?[g.coordinates]:g.coordinates;
           var iconId=expr(layout['icon-image'],props,zoom,0), image=self.images[iconId], spriteL=spriteIndex&&spriteIndex[iconId];
           var textValue=expr(layout['text-field'],props,zoom,0), textSizeL=Number(expr(layout['text-size'],props,zoom,0))||16;
@@ -1305,50 +1629,38 @@
           for(var pi2=0;pi2<paths.length;pi2++){
             var coords=paths[pi2];
             if(!coords||coords.length<2)continue;
-            var wpath=worldPtsFor(coords,worldN);
-            var total=0,next=spacing*0.5,prevPt=projWorld(wpath[0]);
-            for(var sci=1;sci<wpath.length;sci++){
-              var curPt=projWorld(wpath[sci]);
-              var sdx=curPt.x-prevPt.x,sdy=curPt.y-prevPt.y,len=Math.sqrt(sdx*sdx+sdy*sdy);
-              if(len){
-                var angle=Math.atan2(sdy,sdx),invLen=1/len;
-                while(next<=total+len){
-                  var travelled=next-total;
-                  var ax=prevPt.x+sdx*(travelled*invLen),ay=prevPt.y+sdy*(travelled*invLen);
-                  if(ax>=minVX-30&&ay>=minVY-30&&ax<=maxVX+30&&ay<=maxVY+30){
-                    ctx.save();ctx.translate(ax,ay);ctx.rotate(angle);
-                    if(spriteL&&spriteReady){
-                      var sr=spriteL.pixelRatio||1,sw=spriteL.width/sr*iconSizeL,sh=spriteL.height/sr*iconSizeL;
-                      ctx.drawImage(self.spriteImage,spriteL.x,spriteL.y,spriteL.width,spriteL.height,-sw/2,-sh/2,sw,sh);
-                    }else if(image&&image.data&&image.data.width&&image.data.height){
-                      var pixels=image.data;
-                      if(!image._atlasCanvas){var cv=document.createElement('canvas');cv.width=pixels.width;cv.height=pixels.height;cv.getContext('2d').putImageData(pixels,0,0);image._atlasCanvas=cv;}
-                      var ir=image.pixelRatio||2,iw2=pixels.width/ir*iconSizeL,ih2=pixels.height/ir*iconSizeL;
-                      ctx.drawImage(image._atlasCanvas,-iw2/2,-ih2/2,iw2,ih2);
-                    }else if(textValue){
-                      var lf='bold '+textSizeL+'px sans-serif';
-                      if(lastFont!==lf){ctx.font=lf;lastFont=lf;}
-                      ctx.textAlign='center';ctx.textBaseline='middle';
-                      var halo=Number(expr(p['text-halo-width'],props,zoom,0))||0;
-                      if(halo){ctx.lineWidth=halo*2;ctx.strokeStyle=expr(p['text-halo-color'],props,zoom,0)||'#fff';ctx.strokeText(textValue,0,0);}
-                      ctx.fillStyle=expr(p['text-color'],props,zoom,0)||color;ctx.fillText(textValue,0,0);
-                    }else{
-                      // Dynamic MapLibre images (trip-arrow-<color>) are not
-                      // emitted by CanvasMap's styleimagemissing event, so draw
-                      // a compact white arrow with the route's own colour.
-                      var edge=props.color||color;
-                      ctx.beginPath();ctx.moveTo(9,0);ctx.lineTo(-6,-6);ctx.lineTo(-3,0);ctx.lineTo(-6,6);ctx.closePath();
-                      ctx.fillStyle='#fff';ctx.strokeStyle=edge;ctx.lineWidth=2.2;ctx.lineJoin='round';ctx.fill();ctx.stroke();
-                    }
-                    ctx.restore();
-                  }
-                  next+=spacing;
+            var arrowAnchors=cachedRouteArrowAnchors(coords,worldN,spacing);
+            for(var sci=0;sci<arrowAnchors.length;sci++){
+              var arrow=arrowAnchors[sci];
+              var dxw=arrow[0]-centerW.x,dyw=arrow[1]-centerW.y;
+              var ax=dxw*bco-dyw*bsi+halfW,ay=dxw*bsi+dyw*bco+halfH;
+              if(ax>=minVX-30&&ay>=minVY-30&&ax<=maxVX+30&&ay<=maxVY+30){
+                ctx.save();ctx.translate(ax,ay);ctx.rotate(arrow[2]+br);
+                if(spriteL&&spriteReady){
+                  var sr=spriteL.pixelRatio||1,sw=spriteL.width/sr*iconSizeL,sh=spriteL.height/sr*iconSizeL;
+                  ctx.drawImage(self.spriteImage,spriteL.x,spriteL.y,spriteL.width,spriteL.height,-sw/2,-sh/2,sw,sh);
+                }else if(image&&image.data&&image.data.width&&image.data.height){
+                  var pixels=image.data;
+                  if(!image._atlasCanvas){var cv=document.createElement('canvas');cv.width=pixels.width;cv.height=pixels.height;cv.getContext('2d').putImageData(pixels,0,0);image._atlasCanvas=cv;}
+                  var ir=image.pixelRatio||2,iw2=pixels.width/ir*iconSizeL,ih2=pixels.height/ir*iconSizeL;
+                  ctx.drawImage(image._atlasCanvas,-iw2/2,-ih2/2,iw2,ih2);
+                }else if(textValue){
+                  var lf='bold '+textSizeL+'px sans-serif';
+                  if(lastFont!==lf){ctx.font=lf;lastFont=lf;}
+                  ctx.textAlign='center';ctx.textBaseline='middle';
+                  var halo=Number(expr(p['text-halo-width'],props,zoom,0))||0;
+                  if(halo){ctx.lineWidth=halo*2;ctx.strokeStyle=expr(p['text-halo-color'],props,zoom,0)||'#fff';ctx.strokeText(textValue,0,0);}
+                  ctx.fillStyle=expr(p['text-color'],props,zoom,0)||color;ctx.fillText(textValue,0,0);
+                }else{
+                  var edge=props.color||color;
+                  ctx.beginPath();ctx.moveTo(9,0);ctx.lineTo(-6,-6);ctx.lineTo(-3,0);ctx.lineTo(-6,6);ctx.closePath();
+                  ctx.fillStyle='#fff';ctx.strokeStyle=edge;ctx.lineWidth=2.2;ctx.lineJoin='round';ctx.fill();ctx.stroke();
                 }
-                total+=len;
+                ctx.restore();
               }
-              prevPt=curPt;
             }
           }
+          routeArrowMs+=performance.now()-routeArrowStart;
         }
         if(g.type==='Point'&&(l.type==='circle'||l.type==='symbol')){
           var q=projWorld(worldPtFor(g.coordinates,worldN));
@@ -1394,14 +1706,41 @@
         }
       }
     }
+    var pOverlays=performance.now();
     for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(function(pt){return projWorld(worldPtFor(pt,worldN));});
     this._glide.valid=!needsRefinement&&!this._pinching;
     this._glide.zoom=zoom;this._glide.bearing=bearing;this._glide.styleVersion=this._styleVersion;
     this._glide.centerX=centerW.x;this._glide.centerY=centerW.y;this._glide.margin=margin;
     this._glide.dx=0;this._glide.dy=0;
+    this._drawn={zoom:zoom,center:{lng:this.center.lng,lat:this.center.lat}};
     this._placeLabelDuplicateReportCount=duplicateReportCount;
     this._khalifaTraceCount=khalifaTraceCount;
-    if(needsRefinement&&!this._pinching)this.render();
+    if(needsRefinement&&!this._pinching)this.render('sharpen-tiles');
+    if(PERF){
+      var pEnd=performance.now(),total=pEnd-pStart;
+      var parts={
+        setup:t0-pStart,
+        bitmapBuild:this._pBuildMs,
+        symbols:this._pSymMs,
+        tileLookup:Math.max(0,pTiles-t0-this._pBuildMs-this._pSymMs),
+        geometry:pGeom-pTiles,
+        labels:pLabels-pGeom,
+        routes:pOverlays-pLabels,
+        routeLine:routeLineMs,
+        routeArrows:routeArrowMs,
+        routesOther:Math.max(0,(pOverlays-pLabels)-routeLineMs-routeArrowMs),
+        markers:pEnd-pOverlays
+      };
+      var names=Object.keys(parts),top=names[0];
+      names.forEach(function(k){perfStat(k,parts[k]);if(parts[k]>parts[top])top=k;});
+      perfStat('drawTotal',total);
+      if(total>SLOW_DRAW_MS){
+        perfLog('SLOWDRAW total='+ms(total)+'ms WORST='+top+' why='+Object.keys(this._pWhy).join('+')+' mode='+this._pMode+' zoom='+zoom.toFixed(2)+
+          ' tiles='+tiles.length+' missing='+pMissing+' built='+this._pBuilds+' markers='+this.markers.length+' | '+
+          names.map(function(k){return k+'='+ms(parts[k]);}).join(' '));
+      }
+      this._pWhy={};
+    }
   };
   CanvasMap.prototype.layerVisibleAt=function(l,z){
     var minzoom=l.minzoom||0;
@@ -1424,6 +1763,12 @@
     }).map(function(h){return h.feature;});
   };
   CanvasMap.prototype.querySourceFeatures=function(){return [];};
+  // Rotate the marker element by the map's current bearing so markers follow
+  // the map rotation instead of lagging behind it.
+  function markerTransform(m,x,y,ty){
+    var bearing=m.map?m.map.getBearing():0;
+    return 'translate3d('+x+'px,'+y+'px,0) rotate('+bearing+'deg) translate(-50%,'+ty+')';
+  }
   function Marker(o){
     o=o||{};this.el=o.element||document.createElement('div');
     if(!o.element){this.el.style.cssText='width:20px;height:20px;border:2px solid white;border-radius:50%;background:'+(o.color||'#e33');}
@@ -1442,7 +1787,7 @@
     if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
     this._lx=x;this._ly=y;this._la=this.anchor;
     var ty=this.anchor==='bottom'?'-100%':'-50%';
-    this.el.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,'+ty+')';
+    this.el.style.transform=markerTransform(this,x,y,ty);
     if(this.popup&&this.popup.node)this.popup.node.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,-110%)';
   };
   Marker.prototype.shiftBy=function(dx,dy){
@@ -1451,7 +1796,7 @@
     if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
     this._lx=x;this._ly=y;this._la=this.anchor;
     var ty=this.anchor==='bottom'?'-100%':'-50%';
-    this.el.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,'+ty+')';
+    this.el.style.transform=markerTransform(this,x,y,ty);
     if(this.popup&&this.popup.node)this.popup.node.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,-110%)';
   };
   Marker.prototype.remove=function(){if(this.map)this.map.markers=this.map.markers.filter(function(m){return m.el!==this.el;},this);if(this.el.parentNode)this.el.parentNode.removeChild(this.el);this.map=null;return this;};
