@@ -5,17 +5,12 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Valhalla's Kotlin/JNI bridge is instantiated and invoked via reflection in ValhallaPlugin.kt
+# (Class.forName("com.valhalla.valhalla.ValhallaKotlin") + route(String, String)).
+# Keep the whole library so R8 does not rename/remove it or its JNI entry point.
+-keep class com.valhalla.valhalla.** { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Capacitor plugins (ValhallaPlugin, FilesystemPlugin, GeolocationPlugin) are kept by
+# Capacitor's own consumer rules (@CapacitorPlugin / @PluginMethod). Keep our app package
+# as a safety net for manifest entry points and plugin registration.
+-keep class tn.atlas.maps.** { *; }

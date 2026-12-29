@@ -8,6 +8,8 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -141,11 +143,21 @@ class ValhallaPlugin : Plugin() {
         val tilesDest  = File(valhallaDir, "tiles.tar")
         val configDest = File(valhallaDir, "valhalla.json")
 
-        // Extract tiles.tar once (can be large)
+        // Decompress tiles.tar.xz once to filesDir/valhalla/tiles.tar.
+        // Written to a temp file first so an interrupted run never leaves a truncated tiles.tar behind.
         if (!tilesDest.exists()) {
-            android.util.Log.i("ValhallaPlugin", "Extracting tiles.tar…")
-            ctx.assets.open("public/valhala/tiles.tar").use { input ->
-                FileOutputStream(tilesDest).use { output -> input.copyTo(output) }
+            android.util.Log.i("ValhallaPlugin", "Extracting tiles.tar.xz…")
+            val tmpDest = File(valhallaDir, "tiles.tar.tmp")
+            ctx.assets.open("public/valhala/tiles.tar.xz").use { input ->
+                XZInputStream(input).use { xz ->
+                    BufferedOutputStream(FileOutputStream(tmpDest), 64 * 1024).use { output ->
+                        xz.copyTo(output)
+                    }
+                }
+            }
+            if (!tmpDest.renameTo(tilesDest)) {
+                tmpDest.copyTo(tilesDest, overwrite = true)
+                tmpDest.delete()
             }
             android.util.Log.i("ValhallaPlugin", "Extracted ${tilesDest.length()} bytes")
         }

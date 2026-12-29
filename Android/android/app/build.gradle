@@ -4,6 +4,10 @@ apply plugin: 'kotlin-android'
 android {
     namespace = "tn.atlas.maps"
 
+    // Must be set on the app module (android.ndkVersion in gradle.properties is ignored by AGP).
+    // Without it the release build skips stripping libvalhalla-wrapper.so, shipping ~118 MB of debug symbols.
+    ndkVersion "29.0.14206865"
+
     // ✅ FIX: Use variable from variables.gradle (now = 36)
     compileSdk = rootProject.ext.compileSdkVersion
 
@@ -32,8 +36,9 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
@@ -43,6 +48,13 @@ android {
             reset()
             include "arm64-v8a", "armeabi-v7a", "x86", "x86_64"
             universalApk false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Deflate the (stripped) native libraries in the APK; Android extracts them at install time.
+            useLegacyPackaging = true
         }
     }
 }
@@ -70,8 +82,8 @@ dependencies {
 
     // ✅ ADD: Valhalla Mobile for offline routing
     implementation 'io.github.rallista:valhalla-mobile:0.5.1'
-    implementation "com.squareup.moshi:moshi:1.15.0"
-    implementation "com.squareup.moshi:moshi-kotlin:1.15.0" // for Kotlin support
+    // Pure-Java XZ decoder for tiles.tar.xz (decompressed once to filesDir on first init)
+    implementation 'org.tukaani:xz:1.10'
     // Kotlin stdlib
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
 

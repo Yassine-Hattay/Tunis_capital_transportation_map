@@ -6,8 +6,16 @@
   var RAD_TO_DEG = 180 / Math.PI;
   var MAX_DECODED_TILES = 160;
   var MAX_TILE_BITMAPS = 40;
-  var MAX_TILE_BITMAP_PX = 512;
+  var MAX_TILE_BITMAP_PX = 1024;
+  var MAX_TILE_BITMAP_PIXELS = 10 * 1024 * 1024;
+  var MAX_LABEL_SPRITES = 220;
   var MAX_STALE_REBUILDS_PER_FRAME = 2;
+  // Fling inertia (px / ms units), tuned to feel like MapLibre's drag pan.
+  var INERTIA_MIN_SPEED = 0.12;
+  var INERTIA_MAX_SPEED = 1.4;
+  var INERTIA_DECELERATION = 0.00075;
+  var INERTIA_MAX_DURATION = 1500;
+  var INERTIA_SAMPLE_WINDOW = 120;
   var DETAIL_ROAD_MIN_ZOOM = {'streets-tertiary':12,'streets-residential':14,'streets-unclassified':14,'streets-pedestrian':15};
   var PLACE_LABEL_LAYERS = {'place-labels':1,'pois':1,'public-transport':1,'sites-generic-label':1,'street-labels':1};
 
@@ -20,6 +28,24 @@
   function unworld(p,z) {
     var n=512*Math.pow(2,z);
     return {lng:p.x/n*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*p.y/n)))*RAD_TO_DEG};
+  }
+  // Mercator world coords depend only on zoom, not on the pan center. Cache them
+  // per coordinate so panning at a fixed zoom subtracts the center instead of
+  // re-running log/tan/cos for every route point, marker and place on each frame.
+  function worldPtFor(p,n){
+    var c=p._wpt;
+    if(c&&c.n===n)return c.pt;
+    var a=worldWithN(p,n),pt=[a.x,a.y];
+    try{p._wpt={n:n,pt:pt};}catch(e){}
+    return pt;
+  }
+  function worldPtsFor(coords,n){
+    var c=coords._wpts;
+    if(c&&c.n===n)return c.pts;
+    var pts=new Array(coords.length);
+    for(var i=0;i<coords.length;i++){var a=worldWithN(coords[i],n);pts[i]=[a.x,a.y];}
+    try{coords._wpts={n:n,pts:pts};}catch(e){}
+    return pts;
   }
   function Bounds(a,b) {
     this.w=Infinity; this.s=Infinity; this.e=-Infinity; this.n=-Infinity;
@@ -36,7 +62,7 @@
     do { if(this.p>=this.b.length) throw Error('Truncated tile'); c=this.b[this.p++]; v+=(c&127)*m; m*=128; } while(c&128);
     return v;
   };
-  Reader.prototype.bytes=function() { var n=this.v(), p=this.p; this.p+=n; if(this.p>this.b.length) throw Error('Truncated tile'); return this.b.slice(p,this.p); };
+  Reader.prototype.bytes=function() { var n=this.v(), p=this.p; this.p+=n; if(this.p>this.b.length) throw Error('Truncated tile'); return this.b.subarray(p,this.p); };
   Reader.prototype.skip=function(w) {
     if(w===0) this.v(); else if(w===1) this.p+=8; else if(w===2) { var n=this.v(); this.p+=n; } else if(w===5) this.p+=4; else throw Error('Invalid tile field');
   };
@@ -69,8 +95,8 @@
         else if(f===5) extent=l.v(); else l.skip(w);
       }
       var features=[];
-      raw.forEach(function(b) {
-        var q=new Reader(b), tags=[], geom=[], type=0;
+      for(var rfi=0;rfi<raw.length;rfi++) {
+        var q=new Reader(raw[rfi]), tags=[], geom=[], type=0;
         while(q.p<q.b.length) {
           var t=q.v(), f=t>>3,w=t&7;
           if(f===2) tags=packed(q.bytes()); else if(f===3) type=q.v();
@@ -89,37 +115,63 @@
           }
         }
         features.push({type:type,properties:props,paths:paths,extent:extent});
-      });
+      }
       layers[name]=features;
     }
     return layers;
   }
   function expr(v,p,z,type) {
+    if(v===null||v===undefined||typeof v!=='object') return v;
     if(!Array.isArray(v)) {
-      if(v&&v.stops) { var out=v.stops[0][1]; for(var si=0;si<v.stops.length;si++){if(z>=v.stops[si][0]) out=v.stops[si][1];} return out; }
+      if(v.stops) { var out=v.stops[0][1]; for(var si=0;si<v.stops.length;si++){if(z>=v.stops[si][0]) out=v.stops[si][1];} return out; }
       return v;
     }
-    var op=v[0], a=v.slice(1), E=function(x){return expr(x,p,z,type);};
-    if(op==='get') return p[a[0]];
-    if(op==='has') return Object.prototype.hasOwnProperty.call(p,a[0]);
-    if(op==='!has') return !Object.prototype.hasOwnProperty.call(p,a[0]);
-    if(op==='literal') return a[0];
-    if(op==='concat') return a.map(function(x){var val=E(x);return val===undefined||val===null?'':String(val);}).join('');
+    var op=v[0], len=v.length, i, x;
+    if(op==='get') return p[v[1]];
+    if(op==='has') return Object.prototype.hasOwnProperty.call(p,v[1]);
+    if(op==='!has') return !Object.prototype.hasOwnProperty.call(p,v[1]);
+    if(op==='literal') return v[1];
     if(op==='zoom') return z;
     if(op==='\u0024type'||op==='geometry-type') return ['','Point','LineString','Polygon'][type];
-    if(op==='coalesce') { for(var i=0;i<a.length;i++){var x=E(a[i]);if(x!==null&&x!==undefined&&x!=='') return x;} return ''; }
-    if(op==='all') return a.every(E); if(op==='any') return a.some(E); if(op==='!') return !E(a[0]);
-    if(op==='match') {var mx=E(a[0]);for(var mi=1;mi<a.length-1;mi+=2) if(Array.isArray(a[mi])?a[mi].indexOf(mx)>=0:a[mi]===mx) return E(a[mi+1]); return E(a[a.length-1]);}
-    if(op==='case') {for(var ci=0;ci<a.length-1;ci+=2) if(E(a[ci])) return E(a[ci+1]);return E(a[a.length-1]);}
-    if(op==='step') {var sx=Number(E(a[0])),sout=E(a[1]);for(var ti=2;ti+1<a.length;ti+=2) if(sx>=a[ti]) sout=E(a[ti+1]);return sout;}
-    if(op==='interpolate') {var ix=Number(E(a[1])); for(var ii=2;ii+1<a.length;ii+=2){if(ix<=a[ii]) {if(ii===2)return E(a[ii+1]);var lo=a[ii-2],hi=a[ii],u=E(a[ii-1]),v2=E(a[ii+1]);return typeof u==='number'&&typeof v2==='number'?u+(v2-u)*(ix-lo)/(hi-lo):u;}}return E(a[a.length-1]);}
-    var vx=Array.isArray(a[0])?E(a[0]):(typeof a[0]==='string'?p[a[0]]:a[0]), vy=E(a[1]);
-    if(op==='==') return vx===vy; if(op==='!=') return vx!==vy;
-    if(op==='>') return vx>vy; if(op==='>=') return vx>=vy; if(op==='<') return vx<vy; if(op==='<=') return vx<=vy;
+    if(op==='concat') { var str=''; for(i=1;i<len;i++){x=expr(v[i],p,z,type);if(x!==undefined&&x!==null)str+=String(x);} return str; }
+    if(op==='coalesce') { for(i=1;i<len;i++){x=expr(v[i],p,z,type);if(x!==null&&x!==undefined&&x!=='') return x;} return ''; }
+    if(op==='all') { for(i=1;i<len;i++) if(!expr(v[i],p,z,type)) return false; return true; }
+    if(op==='any') { for(i=1;i<len;i++) if(expr(v[i],p,z,type)) return true; return false; }
+    if(op==='!') return !expr(v[1],p,z,type);
+    if(op==='match') {
+      var mx=expr(v[1],p,z,type);
+      for(i=2;i<len-1;i+=2){ var mv=v[i]; if(Array.isArray(mv)?mv.indexOf(mx)>=0:mv===mx) return expr(v[i+1],p,z,type); }
+      return expr(v[len-1],p,z,type);
+    }
+    if(op==='case') {
+      for(i=1;i<len-1;i+=2) if(expr(v[i],p,z,type)) return expr(v[i+1],p,z,type);
+      return expr(v[len-1],p,z,type);
+    }
+    if(op==='step') {
+      var sx=Number(expr(v[1],p,z,type)),sout=expr(v[2],p,z,type);
+      for(i=3;i<len-1;i+=2) if(sx>=v[i]) sout=expr(v[i+1],p,z,type);
+      return sout;
+    }
+    if(op==='interpolate') {
+      var ix=Number(expr(v[2],p,z,type));
+      for(i=3;i<len;i+=2){
+        if(ix<=v[i]){
+          if(i===3) return expr(v[i+1],p,z,type);
+          var lo=v[i-2],hi=v[i],u=expr(v[i-1],p,z,type),v2=expr(v[i+1],p,z,type);
+          return typeof u==='number'&&typeof v2==='number'?u+(v2-u)*(ix-lo)/(hi-lo):u;
+        }
+      }
+      return expr(v[len-1],p,z,type);
+    }
+    var a0=v[1], vx=Array.isArray(a0)?expr(a0,p,z,type):(typeof a0==='string'?p[a0]:a0);
     if(op==='in'||op==='!in') {
-      var found=a.slice(1).some(function(vv){var q=E(vv);return Array.isArray(q)?q.indexOf(vx)>=0:q===vx;});
+      var found=false;
+      for(i=2;i<len;i++){ var q=expr(v[i],p,z,type); if(Array.isArray(q)?q.indexOf(vx)>=0:q===vx){found=true;break;} }
       return op==='in'?found:!found;
     }
+    var vy=expr(v[2],p,z,type);
+    if(op==='==') return vx===vy; if(op==='!=') return vx!==vy;
+    if(op==='>') return vx>vy; if(op==='>=') return vx>=vy; if(op==='<') return vx<vy; if(op==='<=') return vx<=vy;
     return undefined;
   }
   // Cache tile-local vector paths so rebuilding bitmaps or drawing without
@@ -151,6 +203,22 @@
     cache[layer.id]={filter:layer.filter,zoom:zoom,matches:matches};
     return matches;
   }
+  function featureBBox(f) {
+    if(f._atlasBBox)return f._atlasBBox;
+    var minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    var paths=f.paths;
+    for(var pi=0;pi<paths.length;pi++){
+      var pts=paths[pi];
+      for(var i=0;i<pts.length;i++){
+        var x=pts[i][0],y=pts[i][1];
+        if(x<minX)minX=x;if(x>maxX)maxX=x;
+        if(y<minY)minY=y;if(y>maxY)maxY=y;
+      }
+    }
+    var box=minX<=maxX?[minX,minY,maxX,maxY]:null;
+    f._atlasBBox=box;
+    return box;
+  }
   function getTraceTarget(textLower) {
     if(textLower.indexOf('khalifa')>=0||textLower.indexOf('\u062e\u0644\u064a\u0641\u0629')>=0)return 'Khalifa';
     if(textLower.indexOf('george')>=0||textLower.indexOf('\u062c\u0648\u0631\u062c')>=0)return 'George';
@@ -167,13 +235,28 @@
     this.events={}; this.sources={}; this.layers=[]; this.markers=[]; this.images={};
     this.cache={}; this.pending={}; this.tileOrder=[];
     this.tileBitmaps={}; this.tileBitmapOrder=[];
+    this._symCache={};
+    this._labelSprites={}; this._labelSpriteOrder=[]; this._labelSpriteDpr=0;
+    this._panCanvas=null; this._panSwap=null; this._panCtx=null; this._panSwapCtx=null;
+    this._panState={valid:false,zoom:-1,bearing:0,styleVersion:0,w:0,h:0,dpr:0,centerX:0,centerY:0,tileSetKey:''};
+    this._panSubpixelDirty=false;
+    this._viewMargin=0;
+    this._glide={valid:false,zoom:-1,bearing:0,styleVersion:0,centerX:0,centerY:0,margin:0,dx:0,dy:0};
+    this._pinchView=null;
+    this._inertia=null; this._inertiaFrame=0;
+    this._glideApplyFrame=0; this._glidePending=null;
     this.hits=[]; this.ready=false;
     this._styleVersion=1; this._clamped=false; this._interacting=false; this._pinching=false;
-    this.el.innerHTML=''; this.el.style.touchAction='none';
-    this.canvas=document.createElement('canvas'); this.canvas.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none';
+    this.el.innerHTML=''; this.el.style.touchAction='none'; this.el.style.overflow='hidden';
+    this._view=document.createElement('canvas');
+    this._view.style.cssText='position:absolute;left:0;top:0;pointer-events:none;z-index:0;will-change:transform;';
+    this.el.appendChild(this._view);
+    try { this._vctx=this._view.getContext('2d',{alpha:false})||this._view.getContext('2d'); }
+    catch(e) { this._vctx=this._view.getContext('2d'); }
+    this.canvas=document.createElement('canvas');
+    this.canvas.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none;z-index:1;';
     this.el.appendChild(this.canvas);
-    try { this.ctx=this.canvas.getContext('2d',{alpha:false})||this.canvas.getContext('2d'); }
-    catch(e) { this.ctx=this.canvas.getContext('2d'); }
+    this.ctx=this._vctx;
     this.setStyle(opts.style);
     this.archive=new pmtiles.PMTiles(new URL('./data/pmtiles/tunis.pmtiles',location.href).href);
     // Use the same local sprite sheet as the WebGL style.
@@ -198,6 +281,11 @@
     this._geoLayers=null;
     this.tileBitmaps={};
     this.tileBitmapOrder=[];
+    this._symCache={};
+    this._labelSprites={};
+    this._labelSpriteOrder=[];
+    this._panState.valid=false;
+    this._glide.valid=false;
   };
   CanvasMap.prototype._syncLayerLists=function(){
     if(this._omtGeomLayers&&this._omtSymLayers&&this._geoLayers)return;
@@ -223,7 +311,7 @@
   CanvasMap.prototype.fire=function(type,e) {var self=this;(this.events[type]||[]).slice().forEach(function(h){if(!h.layer) h.fn(e); else if(e.point){var f=self.queryRenderedFeatures(e.point,{layers:Array.isArray(h.layer)?h.layer:[h.layer]});if(f.length){var ev=Object.assign({},e,{features:f});h.fn(ev);}}});return this;};
   CanvasMap.prototype.setStyle=function(style) {var self=this;this.layers=[];this.sources={};(style.layers||[]).forEach(function(l){self.layers.push(l);});Object.keys(style.sources||{}).forEach(function(k){self.addSource(k,style.sources[k]);});this._invalidateStyle();};
   CanvasMap.prototype.isStyleLoaded=function(){return this.ready;};
-  CanvasMap.prototype.addSource=function(id,src){var obj=Object.assign({},src);obj.setData=function(d){obj.data=d;selfRender();return obj;};var self=this;function selfRender(){self.render();}this.sources[id]=obj;return this;};
+  CanvasMap.prototype.addSource=function(id,src){var obj=Object.assign({},src);obj.setData=function(d){obj.data=d;self._glide.valid=false;selfRender();return obj;};var self=this;function selfRender(){self.render();}this.sources[id]=obj;return this;};
   CanvasMap.prototype.getSource=function(id){return this.sources[id];};
   CanvasMap.prototype.removeSource=function(id){delete this.sources[id];return this;};
   CanvasMap.prototype.getLayer=function(id){for(var i=0;i<this.layers.length;i++)if(this.layers[i].id===id)return this.layers[i];return undefined;};
@@ -237,14 +325,123 @@
   CanvasMap.prototype.setFilter=function(id,f){var l=this.getLayer(id);if(l){l.filter=f;this._invalidateStyle();this.render();}return this;};
   CanvasMap.prototype.hasImage=function(id){return !!this.images[id];};
   CanvasMap.prototype.addImage=function(id,data,options){this.images[id]={data:data,pixelRatio:options&&options.pixelRatio||1};this.render();return this;};
+  CanvasMap.prototype._glideWorldDelta=function(g){
+    var dx=g.dx,dy=g.dy;
+    if(g.bearing!==0){var r=g.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return {x:dx*co-dy*si,y:dx*si+dy*co};}
+    return {x:dx,y:dy};
+  };
+  CanvasMap.prototype._syncCenterFromGlide=function(){
+    var g=this._glide;
+    this._glidePending=null;
+    if(!g.valid||(g.dx===0&&g.dy===0))return;
+    var d=this._glideWorldDelta(g);
+    this.center=unworld({x:g.centerX-d.x,y:g.centerY-d.y},g.zoom);
+    this._clamped=false;
+    g.valid=false;
+    g.dx=0;g.dy=0;
+  };
+  CanvasMap.prototype._effectiveCenter=function(){
+    var g=this._glide;
+    if(g.valid&&(g.dx!==0||g.dy!==0)){var d=this._glideWorldDelta(g);return unworld({x:g.centerX-d.x,y:g.centerY-d.y},g.zoom);}
+    return this.center;
+  };
+  // Apply a compositor glide immediately (used inside rAF: inertia frames).
+  CanvasMap.prototype._applyGlideNow=function(dx,dy){
+    this._glide.dx=dx;this._glide.dy=dy;this._glidePending=null;
+    this._view.style.transform='translate3d('+dx+'px,'+dy+'px,0)';
+    for(var i=0;i<this.markers.length;i++)this.markers[i].shiftBy(dx,dy);
+  };
+  // Coalesce pointer-driven glide updates to one per animation frame so touch
+  // events faster than the display refresh do not thrash the DOM out of vsync.
+  CanvasMap.prototype._applyGlide=function(dx,dy){
+    this._glide.dx=dx;this._glide.dy=dy;
+    this._glidePending={x:dx,y:dy};
+    if(this._glideApplyFrame)return;
+    var self=this;
+    this._glideApplyFrame=requestAnimationFrame(function(){
+      self._glideApplyFrame=0;
+      var p=self._glidePending;
+      if(p)self._applyGlideNow(p.x,p.y);
+    });
+  };
+  CanvasMap.prototype._cancelInertia=function(){
+    if(this._inertiaFrame){cancelAnimationFrame(this._inertiaFrame);this._inertiaFrame=0;}
+    if(!this._inertia)return;
+    this._inertia=null;
+    this._syncCenterFromGlide();
+    this._clamped=false;
+    this.render();
+    this.fire('moveend',{});
+  };
+  // Kinetic pan after a flick: ease-out (constant deceleration) from the release
+  // velocity, reusing the GPU glide and recentering the buffer when it runs out
+  // of pre-rendered margin. Stops at maxBounds; moveend fires when it settles.
+  CanvasMap.prototype._startInertia=function(vx,vy){
+    var speed=Math.hypot(vx,vy);
+    if(speed<INERTIA_MIN_SPEED)return false;
+    if(speed>INERTIA_MAX_SPEED){var k=INERTIA_MAX_SPEED/speed;vx*=k;vy*=k;speed=INERTIA_MAX_SPEED;}
+    var duration=Math.min(INERTIA_MAX_DURATION,speed/INERTIA_DECELERATION);
+    var distX=vx*duration/2,distY=vy*duration/2;
+    var self=this,zoom=this.zoom,bearing=this.bearing;
+    var start=world(this.center,zoom);
+    var bounds=bearing===0?this._computePanBounds(start,zoom):null;
+    var cb=1,sb=0;
+    if(bearing!==0){var rb=bearing*DEG_TO_RAD;cb=Math.cos(rb);sb=Math.sin(rb);}
+    var t0=performance.now();
+    this._inertia={zoom:zoom,bearing:bearing};
+    function finish(){
+      self._inertia=null;
+      self._syncCenterFromGlide();
+      self._clamped=false;
+      self.render();
+      self.fire('moveend',{});self.fire('zoomend',{});
+    }
+    function step(){
+      self._inertiaFrame=0;
+      if(!self._inertia)return;
+      var t=performance.now()-t0;
+      var done=t>=duration;
+      var u=done?1:t/duration,ease=1-(1-u)*(1-u);
+      var ox=distX*ease,oy=distY*ease;
+      if(bounds){
+        var pinnedX=vx===0||ox<=bounds.minDX||ox>=bounds.maxDX;
+        var pinnedY=vy===0||oy<=bounds.minDY||oy>=bounds.maxDY;
+        ox=Math.max(bounds.minDX,Math.min(bounds.maxDX,ox));
+        oy=Math.max(bounds.minDY,Math.min(bounds.maxDY,oy));
+        if(pinnedX&&pinnedY)done=true;
+      }
+      var wx=ox*cb-oy*sb,wy=ox*sb+oy*cb;
+      var targetX=start.x-wx,targetY=start.y-wy;
+      var g=self._glide;
+      if(g.valid&&g.zoom===zoom&&g.bearing===bearing&&g.styleVersion===self._styleVersion){
+        var wdx=g.centerX-targetX,wdy=g.centerY-targetY;
+        var relX=wdx*cb+wdy*sb,relY=-wdx*sb+wdy*cb;
+        var lim=g.margin-20;
+        if(relX>=-lim&&relX<=lim&&relY>=-lim&&relY<=lim){
+          self._applyGlideNow(relX,relY);
+          if(done)finish();else self._inertiaFrame=requestAnimationFrame(step);
+          return;
+        }
+      }
+      g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
+      self.center=unworld({x:targetX,y:targetY},zoom);
+      self._clamped=false;
+      self.render();
+      if(done)finish();else self._inertiaFrame=requestAnimationFrame(step);
+    }
+    this._inertiaFrame=requestAnimationFrame(step);
+    return true;
+  };
   CanvasMap.prototype.getCanvas=function(){return this.canvas;};
-  CanvasMap.prototype.getCenter=function(){return this.center;};
+  CanvasMap.prototype.getCenter=function(){return this._effectiveCenter();};
   CanvasMap.prototype.getZoom=function(){return this.zoom;};
   CanvasMap.prototype.getBearing=function(){return this.bearing;};
-  CanvasMap.prototype.project=function(p){var a=world(p,this.zoom),c=world(this.center,this.zoom),dx=a.x-c.x,dy=a.y-c.y,r=-this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return {x:dx*co-dy*si+this.w/2,y:dx*si+dy*co+this.h/2};};
-  CanvasMap.prototype.unproject=function(p){var c=world(this.center,this.zoom),dx=p.x-this.w/2,dy=p.y-this.h/2,r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return unworld({x:c.x+dx*co-dy*si,y:c.y+dx*si+dy*co},this.zoom);};
+  CanvasMap.prototype.project=function(p){var a=world(p,this.zoom),c=world(this._effectiveCenter(),this.zoom),dx=a.x-c.x,dy=a.y-c.y,r=-this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return {x:dx*co-dy*si+this.w/2,y:dx*si+dy*co+this.h/2};};
+  CanvasMap.prototype.unproject=function(p){var c=world(this._effectiveCenter(),this.zoom),dx=p.x-this.w/2,dy=p.y-this.h/2,r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return unworld({x:c.x+dx*co-dy*si,y:c.y+dx*si+dy*co},this.zoom);};
   CanvasMap.prototype.getBounds=function(){return new Bounds(this.unproject({x:0,y:0}),this.unproject({x:this.w,y:this.h}));};
   CanvasMap.prototype.jumpTo=CanvasMap.prototype.easeTo=CanvasMap.prototype.flyTo=function(o) {
+    this._cancelInertia();
+    this._glide.dx=0;this._glide.dy=0;this._glide.valid=false;
     if(o.center) this.center=ll(o.center); if(o.zoom!==undefined) this.zoom=Math.max(2,Math.min(24,o.zoom));
     if(o.bearing!==undefined){var previous=this.bearing;this.bearing=((Number(o.bearing)%360)+360)%360;if(previous!==this.bearing)this.fire('rotate',{});}
     this._clamped=false;this.clamp();this.render();this.fire('moveend',{});this.fire('zoomend',{});return this;
@@ -303,21 +500,62 @@
     if(!w||!h)return this;
     var d=Math.min(2,window.devicePixelRatio||1);
     if(this.w===w&&this.h===h&&this.dpr===d)return this;
-    this.w=w;this.h=h;this.canvas.width=Math.round(w*d);this.canvas.height=Math.round(h*d);this.dpr=d;
+    var m=(w*d>1400||h*d>2000)?96:128;
+    var vw=w+m*2,vh=h+m*2;
+    this.w=w;this.h=h;this.dpr=d;this._viewMargin=m;this._vw=vw;this._vh=vh;
+    this._view.width=Math.round(vw*d);this._view.height=Math.round(vh*d);
+    this._view.style.left=-m+'px';this._view.style.top=-m+'px';
+    this._view.style.width=vw+'px';this._view.style.height=vh+'px';
+    this._view.style.transform='translate3d(0px,0px,0)';
+    this.canvas.width=Math.round(w*d);this.canvas.height=Math.round(h*d);
+    this._cancelInertia();
+    this._glide.valid=false;this._glide.dx=0;this._glide.dy=0;
+    this._panState.valid=false;
     this._clamped=false;this.clamp();this.render();return this;
   };
+  CanvasMap.prototype._computePanBounds=function(cWorld,zoom){
+    if(!this.limits)return null;
+    var b=this.limits,n=512*Math.pow(2,zoom);
+    var nw=worldWithN([b.w,b.n],n),se=worldWithN([b.e,b.s],n);
+    var hw=this.w/2,hh=this.h/2;
+    var minCX=nw.x+hw,maxCX=se.x-hw,minCY=nw.y+hh,maxCY=se.y-hh;
+    return {
+      minDX:minCX<=maxCX?cWorld.x-maxCX:0,
+      maxDX:minCX<=maxCX?cWorld.x-minCX:0,
+      minDY:minCY<=maxCY?cWorld.y-maxCY:0,
+      maxDY:minCY<=maxCY?cWorld.y-minCY:0
+    };
+  };
   CanvasMap.prototype.bindInput=function(){
-    var self=this,pts={},drag=null,rect=null,moved=false,pinch=0,pinchAngle=0;
+    var self=this,pts={},ptCount=0,drag=null,rect=null,moved=false,pinch=0,pinchAngle=0,samples=[];
     function point(e){return {x:e.clientX-(rect?rect.left:0),y:e.clientY-(rect?rect.top:0)};}
     function distance(){var a=Object.keys(pts);if(a.length<2)return 0;var p=pts[a[0]],q=pts[a[1]];return Math.hypot(p.x-q.x,p.y-q.y);}
     function angle(){var a=Object.keys(pts);if(a.length<2)return 0;var p=pts[a[0]],q=pts[a[1]];return Math.atan2(q.y-p.y,q.x-p.x);}
+    function applyPinchGPU(){
+      var pv=self._pinchView;if(!pv)return;
+      var zScale=Math.pow(2,self.zoom-pv.zoom);
+      var rot=(pv.bearing-self.bearing);
+      self._view.style.transform='translate3d(0px,0px,0) rotate('+rot+'deg) scale('+zScale+')';
+    }
+    function sample(t,x,y){
+      samples.push({t:t,x:x,y:y});
+      while(samples.length>2&&t-samples[0].t>INERTIA_SAMPLE_WINDOW)samples.shift();
+      if(samples.length>12)samples.shift();
+    }
     this.canvas.addEventListener('pointerdown',function(e){
+      self._cancelInertia();
+      self._syncCenterFromGlide();
+      samples.length=0;
       rect=self.canvas.getBoundingClientRect();
       var p=point(e);pts[e.pointerId]=p;
       try{self.canvas.setPointerCapture(e.pointerId);}catch(err){}
-      drag={p:p,c:world(self.center,self.zoom)};
+      var cw=world(self.center,self.zoom);
+      drag={p:p,c:cw,bounds:self.bearing===0?self._computePanBounds(cw,self.zoom):null};
       moved=false;pinch=distance();pinchAngle=angle();
       self._interacting=true;self._pinching=pinch>0;
+      if(self._pinching&&!self._pinchView){
+        self._pinchView={zoom:self.zoom,bearing:self.bearing};
+      }
     });
     this.canvas.addEventListener('pointermove',function(e){
       if(!pts[e.pointerId])return;
@@ -330,16 +568,54 @@
         if(Math.abs(delta)>.05)self.fire('rotate',{});
         self.zoom=Math.max(2,Math.min(24,self.zoom+Math.log(dist/pinch)/Math.LN2));
         pinch=dist;pinchAngle=nextAngle;moved=true;
-        self._pinching=true;self._clamped=false;self.render();return;
+        self._pinching=true;self._clamped=false;
+        if(self._pinchView){applyPinchGPU();}
+        else{self.render();}
+        return;
       }
       if(!drag)return;
       var dx=p.x-drag.p.x,dy=p.y-drag.p.y;
       if(!moved&&(dx*dx+dy*dy)>16){moved=true;self.fire('dragstart',{});}
       if(moved){
-        var rr=self.bearing*DEG_TO_RAD,co=Math.cos(rr),si=Math.sin(rr);
-        var wx=dx*co-dy*si,wy=dx*si+dy*co;
-        self.center=unworld({x:drag.c.x-wx,y:drag.c.y-wy},self.zoom);
-        self._clamped=false;self.render();
+        var g=self._glide;
+        if(self.bearing===0){
+          if(drag.bounds){
+            if(dx<drag.bounds.minDX)dx=drag.bounds.minDX;
+            else if(dx>drag.bounds.maxDX)dx=drag.bounds.maxDX;
+            if(dy<drag.bounds.minDY)dy=drag.bounds.minDY;
+            else if(dy>drag.bounds.maxDY)dy=drag.bounds.maxDY;
+          }
+          sample(performance.now(),dx,dy);
+          // Pure GPU compositor glide inside pre-rendered margin — 0ms JS/Skia per frame.
+          if(g.valid&&g.bearing===0&&g.zoom===self.zoom&&g.styleVersion===self._styleVersion){
+            var relX=(g.centerX-(drag.c.x-dx)),relY=(g.centerY-(drag.c.y-dy));
+            var limit=g.margin-20;
+            if(Math.abs(relX)<=limit&&Math.abs(relY)<=limit){
+              self._applyGlide(relX,relY);
+              return;
+            }
+          }
+          // Crossed margin: sync center and recenter the buffer with fresh margin.
+          g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
+          self.center=unworld({x:drag.c.x-dx,y:drag.c.y-dy},self.zoom);
+          self._clamped=false;self.render();
+        } else {
+          var rr=self.bearing*DEG_TO_RAD,co=Math.cos(rr),si=Math.sin(rr);
+          var wx=dx*co-dy*si,wy=dx*si+dy*co;
+          var dScreenX=p.x-drag.p.x,dScreenY=p.y-drag.p.y;
+          sample(performance.now(),dScreenX,dScreenY);
+          // Pure GPU compositor glide for rotated map too.
+          if(g.valid&&g.bearing===self.bearing&&g.zoom===self.zoom&&g.styleVersion===self._styleVersion){
+            var rlim=g.margin-20;
+            if(Math.abs(dScreenX)<=rlim&&Math.abs(dScreenY)<=rlim){
+              self._applyGlide(dScreenX,dScreenY);
+              return;
+            }
+          }
+          g.valid=false;g.dx=0;g.dy=0;self._glidePending=null;
+          self.center=unworld({x:drag.c.x-wx,y:drag.c.y-wy},self.zoom);
+          self._clamped=false;self.render();
+        }
       }
     });
     function end(e){
@@ -348,16 +624,43 @@
       var remaining=Object.keys(pts).length;
       if(remaining===0){
         var wasPinching=self._pinching;
+        var hadGlide=self._glide.dx!==0||self._glide.dy!==0;
         self._interacting=false;self._pinching=false;
+        self._pinchView=null;
         if(!moved&&e.type==='pointerup')self.fire('click',{point:p,lngLat:self.unproject(p),originalEvent:e});
         else {
-          if(wasPinching)self.render();
-          self.fire('moveend',{});self.fire('zoomend',{});
+          if(hadGlide)self._syncCenterFromGlide();
+          var fling=false;
+          if(!wasPinching&&e.type==='pointerup'&&samples.length>=2){
+            var nowT=performance.now(),lastS=samples[samples.length-1];
+            if(nowT-lastS.t<=100){
+              var firstS=samples[0],dt=lastS.t-firstS.t;
+              if(dt>=20)fling=self._startInertia((lastS.x-firstS.x)/dt,(lastS.y-firstS.y)/dt);
+            }
+          }
+          if(!fling){
+            if(wasPinching||self._panSubpixelDirty||hadGlide){
+              self._panSubpixelDirty=false;
+              if(wasPinching){self._panState.valid=false;self._glide.valid=false;}
+              self.render();
+            }
+            self.fire('moveend',{});self.fire('zoomend',{});
+          }
         }
         drag=null;pinch=0;rect=null;
       } else {
         pinch=distance();pinchAngle=angle();
-        if(pinch===0){self._pinching=false;var remKey=Object.keys(pts)[0];drag={p:pts[remKey],c:world(self.center,self.zoom)};}
+        if(pinch===0){
+          self._pinching=false;self._pinchView=null;
+          self._syncCenterFromGlide();
+          samples.length=0;
+          var remKey=Object.keys(pts)[0],rcw=world(self.center,self.zoom);
+          drag={p:pts[remKey],c:rcw,bounds:self.bearing===0?self._computePanBounds(rcw,self.zoom):null};
+          self.render();
+        } else {
+          self._pinching=true;
+          if(!self._pinchView)self._pinchView={zoom:self.zoom,bearing:self.bearing};
+        }
       }
     }
     this.canvas.addEventListener('pointerup',end);this.canvas.addEventListener('pointercancel',end);
@@ -382,6 +685,7 @@
         if(!t){self.cache[key]=false;return;}
         self.cache[key]=decodeTile(t.data);
         self._touchLRU(self.tileOrder,key);
+        self._glide.valid=false;
         self.render();
         while(self.tileOrder.length>MAX_DECODED_TILES){
           var oldKey=self.tileOrder.shift();
@@ -392,72 +696,18 @@
             var bi=self.tileBitmapOrder.indexOf(oldKey);
             if(bi>=0)self.tileBitmapOrder.splice(bi,1);
           }
+          delete self._symCache[oldKey];
         }
       }).catch(function(e){console.warn('[Atlas Canvas] '+e.message);});
     }
     return null;
   };
-  CanvasMap.prototype._buildTileBitmap=function(key,data,z,zoomKey,size,reuseEntry){
+  CanvasMap.prototype._getTileSymbols=function(key,data,z,zoomKey){
+    var cached=this._symCache[key];
+    if(cached&&cached.styleVersion===this._styleVersion&&cached.zoomKey===zoomKey)return cached.symbols;
     this._syncLayerLists();
-    var bmScale=Math.min(this.dpr||1,MAX_TILE_BITMAP_PX/Math.max(256,size));
-    var bmW=Math.max(1,Math.round(size*bmScale));
-    var bmCanvas=(reuseEntry&&reuseEntry.canvas)||document.createElement('canvas');
-    if(bmCanvas.width!==bmW||bmCanvas.height!==bmW){bmCanvas.width=bmW;bmCanvas.height=bmW;}
-    var bctx=bmCanvas.getContext('2d');
-    bctx.setTransform(bmW/size,0,0,bmW/size,0,0);
-    bctx.clearRect(0,0,size,size);
-    var geomLayers=this._omtGeomLayers,symLayers=this._omtSymLayers;
-    var i,j,l,fs,f,p,color,shape,opacity,lineWidth,dash,hadDash;
-    for(i=0;i<geomLayers.length;i++){
-      l=geomLayers[i];
-      if(!this.layerVisibleAt(l,zoomKey))continue;
-      fs=data[l['source-layer']];
-      if(!fs||!fs.length)continue;
-      p=l.paint||{};
-      for(j=0;j<fs.length;j++){
-        f=fs[j];
-        if((l.type==='fill'&&f.type!==3)||(l.type==='line'&&f.type===1)||(l.type==='circle'&&f.type!==1))continue;
-        if(!cachedFilterMatch(f,l,z))continue;
-        color=expr(p[l.type+'-color'],f.properties,zoomKey,f.type);
-        if(!color)continue;
-        opacity=expr(p[l.type+'-opacity'],f.properties,zoomKey,f.type);
-        if(opacity===0)continue;
-        if(l.type==='fill'||l.type==='line'||l.type==='circle'){
-          shape=l.type==='circle'?null:cachedMvtPath(f,size,l.type==='fill');
-          if(!shape){
-            bctx.beginPath();
-            var invExt=size/f.extent;
-            for(var pi=0;pi<f.paths.length;pi++){
-              var path=f.paths[pi];
-              for(var ki=0;ki<path.length;ki++){
-                var pt=path[ki],px=pt[0]*invExt,py=pt[1]*invExt;
-                if(l.type==='circle'){bctx.moveTo(px+2,py);bctx.arc(px,py,2,0,Math.PI*2);}
-                else if(!ki)bctx.moveTo(px,py);
-                else bctx.lineTo(px,py);
-              }
-              if(l.type==='fill')bctx.closePath();
-            }
-          }
-          if(opacity!==undefined&&opacity!==1)bctx.globalAlpha=opacity;
-          if(l.type==='line'){
-            lineWidth=Number(expr(p['line-width'],f.properties,zoomKey,f.type))||1;
-            if(l['source-layer']==='streets'&&(l.id==='streets-residential'||l.id==='streets-unclassified'||l.id==='streets-pedestrian'))lineWidth=Math.max(1,lineWidth);
-            bctx.strokeStyle=color;bctx.lineWidth=lineWidth;bctx.lineJoin='round';bctx.lineCap='round';
-            dash=p['line-dasharray'];
-            if(dash&&dash.stops)dash=expr(dash,f.properties,zoomKey,f.type);
-            hadDash=Array.isArray(dash);
-            if(hadDash)bctx.setLineDash(dash.map(function(v){return Number(v)*lineWidth;}));
-            if(shape)bctx.stroke(shape);else bctx.stroke();
-            if(hadDash)bctx.setLineDash([]);
-          } else {
-            bctx.fillStyle=color;
-            if(shape)bctx.fill(shape,'evenodd');else bctx.fill('evenodd');
-          }
-          if(opacity!==undefined&&opacity!==1)bctx.globalAlpha=1;
-        }
-      }
-    }
-    var symbols=[];
+    var symLayers=this._omtSymLayers,symbols=[];
+    var i,j,l,fs,f,p;
     for(i=0;i<symLayers.length;i++){
       l=symLayers[i];
       if(!this.layerVisibleAt(l,zoomKey)||!l.layout||!l.layout['text-field'])continue;
@@ -481,12 +731,17 @@
         var iconSize=icon?(Number(expr(l.layout['icon-size'],f.properties,zoomKey,f.type))||1):1;
         var textSize=hasText?(Number(expr(l.layout['text-size'],f.properties,zoomKey,f.type))||11):11;
         if(isDistrict)textSize*=1.3;
+        var labelRadius=hasText?Math.min(160,Math.max(24,textLower.length*8)):0;
         symbols.push({
           layerId:l.id,
           normX:spt[0]/f.extent,
           normY:spt[1]/f.extent,
           text:hasText?text:'',
           textLower:textLower,
+          labelPrefix:hasText?textLower+'|':'',
+          labelRadius:labelRadius,
+          labelRadiusSq:labelRadius*labelRadius,
+          labelReach:labelRadius?Math.ceil(labelRadius/32):0,
           traceTarget:hasText?getTraceTarget(textLower):'',
           textSize:textSize,
           textColor:p['text-color']||'#333',
@@ -501,28 +756,314 @@
         });
       }
     }
-    var entry={canvas:bmCanvas,styleVersion:this._styleVersion,zoomKey:zoomKey,size:size,symbols:symbols};
-    this.tileBitmaps[key]=entry;
-    this._touchLRU(this.tileBitmapOrder,key);
-    while(this.tileBitmapOrder.length>MAX_TILE_BITMAPS){
-      var evictKey=this.tileBitmapOrder.shift();
-      delete this.tileBitmaps[evictKey];
+    this._symCache[key]={styleVersion:this._styleVersion,zoomKey:zoomKey,symbols:symbols};
+    return symbols;
+  };
+  CanvasMap.prototype._getLabelSprite=function(text,textSize,textColor,haloColor,haloWidth,dpr){
+    if(this._labelSpriteDpr!==dpr){
+      this._labelSprites={};this._labelSpriteOrder=[];this._labelSpriteDpr=dpr;
+    }
+    var key=textSize+'|'+textColor+'|'+haloColor+'|'+haloWidth+'|'+text;
+    var cached=this._labelSprites[key];
+    if(cached){this._touchLRU(this._labelSpriteOrder,key);return cached;}
+    var cv=document.createElement('canvas');
+    var lctx=cv.getContext('2d');
+    var fontStr=textSize+'px sans-serif';
+    lctx.font=fontStr;
+    var tw=lctx.measureText(text).width;
+    var w=Math.max(4,Math.ceil(tw+haloWidth*2+10));
+    var h=Math.max(4,Math.ceil(textSize*2.1+haloWidth*2+10));
+    var pw=Math.round(w*dpr),ph=Math.round(h*dpr);
+    cv.width=pw;cv.height=ph;
+    lctx.setTransform(dpr,0,0,dpr,0,0);
+    lctx.font=fontStr;
+    lctx.textAlign='center';
+    lctx.textBaseline='alphabetic';
+    lctx.lineJoin='round';
+    lctx.miterLimit=2;
+    var ax=w/2,ay=h/2;
+    lctx.strokeStyle=haloColor;
+    lctx.lineWidth=haloWidth;
+    lctx.strokeText(text,ax,ay);
+    lctx.fillStyle=textColor;
+    lctx.fillText(text,ax,ay);
+    var entry={canvas:cv,w:w,h:h,anchorX:ax,anchorY:ay};
+    this._labelSprites[key]=entry;
+    this._touchLRU(this._labelSpriteOrder,key);
+    while(this._labelSpriteOrder.length>MAX_LABEL_SPRITES){
+      delete this._labelSprites[this._labelSpriteOrder.shift()];
     }
     return entry;
   };
+  CanvasMap.prototype._drawVectorGeomLayerSet=function(targetCtx,data,z,paintZoom,size,clipMinX,clipMinY,clipMaxX,clipMaxY,usePathCache){
+    var geomLayers=this._omtGeomLayers;
+    var i,j,l,fs,f,p,color,shape,opacity,lineWidth,dash,hadDash;
+    var doCull=clipMinX!==undefined;
+    var lastStroke='',lastFill='',lastLW=-1,lastAlpha=1;
+    targetCtx.lineJoin='round';targetCtx.lineCap='round';
+    for(i=0;i<geomLayers.length;i++){
+      l=geomLayers[i];
+      if(!this.layerVisibleAt(l,paintZoom))continue;
+      fs=data[l['source-layer']];
+      if(!fs||!fs.length)continue;
+      p=l.paint||{};
+      var isLine=l.type==='line',isFill=l.type==='fill',isCircle=l.type==='circle';
+      var colorSpec=p[l.type+'-color'],opSpec=p[l.type+'-opacity'];
+      var colorIsConst=typeof colorSpec!=='object'||colorSpec===null;
+      var opIsConst=typeof opSpec!=='object'||opSpec===null;
+      var lwSpec=isLine?p['line-width']:undefined;
+      var lwIsConst=typeof lwSpec!=='object'||lwSpec===null;
+      var dashSpec=isLine?p['line-dasharray']:undefined;
+      var isDetailStreet=isLine&&l['source-layer']==='streets'&&(l.id==='streets-residential'||l.id==='streets-unclassified'||l.id==='streets-pedestrian');
+      var constDash=Array.isArray(dashSpec)?dashSpec:null;
+      var hasStopsDash=dashSpec&&!Array.isArray(dashSpec)&&dashSpec.stops;
+      var minFeatPad=isLine?20:4;
+      for(j=0;j<fs.length;j++){
+        f=fs[j];
+        if((isFill&&f.type!==3)||(isLine&&f.type===1)||(isCircle&&f.type!==1))continue;
+        if(doCull){
+          var box=featureBBox(f);
+          if(!box)continue;
+          var invScale=f.extent/size;
+          var pad=minFeatPad*invScale;
+          if(box[2]+pad<clipMinX*invScale||box[0]-pad>clipMaxX*invScale||box[3]+pad<clipMinY*invScale||box[1]-pad>clipMaxY*invScale)continue;
+        }
+        if(!cachedFilterMatch(f,l,z))continue;
+        color=colorIsConst?colorSpec:expr(colorSpec,f.properties,paintZoom,f.type);
+        if(!color)continue;
+        opacity=opIsConst?opSpec:expr(opSpec,f.properties,paintZoom,f.type);
+        if(opacity===0)continue;
+        var effAlpha=(opacity===undefined||opacity===1)?1:opacity;
+        shape=(usePathCache&&!isCircle)?cachedMvtPath(f,size,isFill):null;
+        if(!shape){
+          targetCtx.beginPath();
+          var invExt=size/f.extent;
+          for(var pi=0;pi<f.paths.length;pi++){
+            var path=f.paths[pi];
+            for(var ki=0;ki<path.length;ki++){
+              var pt=path[ki],px=pt[0]*invExt,py=pt[1]*invExt;
+              if(isCircle){targetCtx.moveTo(px+2,py);targetCtx.arc(px,py,2,0,Math.PI*2);}
+              else if(!ki)targetCtx.moveTo(px,py);
+              else targetCtx.lineTo(px,py);
+            }
+            if(isFill)targetCtx.closePath();
+          }
+        }
+        if(lastAlpha!==effAlpha){targetCtx.globalAlpha=effAlpha;lastAlpha=effAlpha;}
+        if(isLine){
+          lineWidth=Number(lwIsConst?lwSpec:expr(lwSpec,f.properties,paintZoom,f.type))||1;
+          if(isDetailStreet&&lineWidth<1)lineWidth=1;
+          if(lastStroke!==color){targetCtx.strokeStyle=color;lastStroke=color;}
+          if(lastLW!==lineWidth){targetCtx.lineWidth=lineWidth;lastLW=lineWidth;}
+          dash=constDash||(hasStopsDash?expr(dashSpec,f.properties,paintZoom,f.type):null);
+          hadDash=Array.isArray(dash);
+          if(hadDash){
+            var scaledDash=[];
+            for(var di=0;di<dash.length;di++)scaledDash.push(Number(dash[di])*lineWidth);
+            targetCtx.setLineDash(scaledDash);
+          }
+          if(shape)targetCtx.stroke(shape);else targetCtx.stroke();
+          if(hadDash)targetCtx.setLineDash([]);
+        } else {
+          if(lastFill!==color){targetCtx.fillStyle=color;lastFill=color;}
+          if(shape)targetCtx.fill(shape,'evenodd');else targetCtx.fill('evenodd');
+        }
+      }
+    }
+    if(lastAlpha!==1)targetCtx.globalAlpha=1;
+  };
+  CanvasMap.prototype._evictTileBitmaps=function(){
+    var totalPx=0,i;
+    for(i=0;i<this.tileBitmapOrder.length;i++){
+      var e=this.tileBitmaps[this.tileBitmapOrder[i]];
+      if(e)totalPx+=e.px;
+    }
+    while(this.tileBitmapOrder.length>MAX_TILE_BITMAPS||totalPx>MAX_TILE_BITMAP_PIXELS){
+      var evictKey=this.tileBitmapOrder.shift();
+      var ev=this.tileBitmaps[evictKey];
+      if(ev)totalPx-=ev.px;
+      delete this.tileBitmaps[evictKey];
+    }
+  };
+  CanvasMap.prototype._buildTileBitmap=function(key,data,z,zoomKey,size,reuseEntry){
+    this._syncLayerLists();
+    var bmW=Math.max(1,Math.round(size*(this.dpr||1)));
+    var bmCanvas=(reuseEntry&&reuseEntry.canvas)||document.createElement('canvas');
+    if(bmCanvas.width!==bmW||bmCanvas.height!==bmW){bmCanvas.width=bmW;bmCanvas.height=bmW;}
+    var bctx=reuseEntry&&reuseEntry.ctx;
+    if(!bctx){
+      try { bctx=bmCanvas.getContext('2d',{alpha:false})||bmCanvas.getContext('2d'); }
+      catch(e) { bctx=bmCanvas.getContext('2d'); }
+    }
+    bctx.setTransform(bmW/size,0,0,bmW/size,0,0);
+    bctx.fillStyle=this._bgColor;
+    bctx.fillRect(0,0,size,size);
+    this._drawVectorGeomLayerSet(bctx,data,z,zoomKey,size,undefined,undefined,undefined,undefined,true);
+    var symbols=this._getTileSymbols(key,data,z,zoomKey);
+    var entry={canvas:bmCanvas,ctx:bctx,styleVersion:this._styleVersion,zoomKey:zoomKey,size:size,px:bmW*bmW,symbols:symbols};
+    this.tileBitmaps[key]=entry;
+    this._touchLRU(this.tileBitmapOrder,key);
+    this._evictTileBitmaps();
+    return entry;
+  };
+  CanvasMap.prototype._ensurePanCanvas=function(w,h,dpr){
+    var pw=Math.max(1,Math.round(w*dpr)),ph=Math.max(1,Math.round(h*dpr));
+    if(!this._panCanvas){
+      this._panCanvas=document.createElement('canvas');
+      try{this._panCtx=this._panCanvas.getContext('2d',{alpha:false})||this._panCanvas.getContext('2d');}
+      catch(e){this._panCtx=this._panCanvas.getContext('2d');}
+    }
+    if(!this._panSwap){
+      this._panSwap=document.createElement('canvas');
+      try{this._panSwapCtx=this._panSwap.getContext('2d',{alpha:false})||this._panSwap.getContext('2d');}
+      catch(e){this._panSwapCtx=this._panSwap.getContext('2d');}
+    }
+    if(this._panCanvas.width!==pw||this._panCanvas.height!==ph){
+      this._panCanvas.width=pw;this._panCanvas.height=ph;
+      this._panSwap.width=pw;this._panSwap.height=ph;
+      this._panState.valid=false;
+    }
+  };
+  CanvasMap.prototype._paintVectorRect=function(pctx,tiles,z,zoom,size,dpr,margin,rx,ry,rw,rh){
+    if(rw<=0||rh<=0)return;
+    pctx.save();
+    pctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+    pctx.beginPath();
+    pctx.rect(rx,ry,rw,rh);
+    pctx.clip();
+    pctx.fillStyle=this._bgColor;
+    pctx.fillRect(rx,ry,rw,rh);
+    for(var i=0;i<tiles.length;i++){
+      var t=tiles[i];
+      var tx0=Math.max(rx,t.x),ty0=Math.max(ry,t.y);
+      var tx1=Math.min(rx+rw,t.x+size),ty1=Math.min(ry+rh,t.y+size);
+      if(tx1<=tx0||ty1<=ty0)continue;
+      pctx.save();
+      pctx.translate(t.x,t.y);
+      pctx.beginPath();
+      pctx.rect(tx0-t.x,ty0-t.y,tx1-tx0,ty1-ty0);
+      pctx.clip();
+      this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,tx0-t.x,ty0-t.y,tx1-t.x,ty1-t.y,false);
+      pctx.restore();
+    }
+    pctx.restore();
+  };
+  CanvasMap.prototype._renderDirectPanBuffer=function(ctx,tiles,tileSetKey,size,zoom,z,w,h,vw,vh,margin,dpr,centerW,hasBearing,br){
+    this._ensurePanCanvas(vw,vh,dpr);
+    var panCanvas=this._panCanvas,st=this._panState;
+    var pw=panCanvas.width,ph=panCanvas.height;
+    var pctx=this._panCtx;
+    var minX=-margin,minY=-margin,maxX=w+margin,maxY=h+margin;
+    // During active pinch at high zoom, smoothly scale the crisp cached buffer.
+    if(this._pinching&&st.valid&&st.styleVersion===this._styleVersion&&st.w===vw&&st.h===vh&&st.dpr===dpr&&st.tileSetKey===tileSetKey){
+      var zScale=Math.pow(2,zoom-st.zoom);
+      var oldN=512*Math.pow(2,st.zoom),curN=512*Math.pow(2,zoom);
+      var curInOldX=centerW.x*(oldN/curN),curInOldY=centerW.y*(oldN/curN);
+      var shiftX=(st.centerX-curInOldX)*zScale,shiftY=(st.centerY-curInOldY)*zScale;
+      ctx.save();
+      ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+      ctx.fillStyle=this._bgColor;
+      ctx.fillRect(minX,minY,vw,vh);
+      ctx.translate(w/2+shiftX,h/2+shiftY);
+      if(br-(-st.bearing*DEG_TO_RAD))ctx.rotate(br-(-st.bearing*DEG_TO_RAD));
+      ctx.scale(zScale,zScale);
+      ctx.drawImage(panCanvas,-vw/2,-vh/2,vw,vh);
+      ctx.restore();
+      return;
+    }
+    var canShift=!hasBearing&&st.valid&&!st.hasBearing&&st.zoom===zoom&&st.styleVersion===this._styleVersion&&st.w===vw&&st.h===vh&&st.dpr===dpr&&st.tileSetKey===tileSetKey;
+    if(canShift){
+      var exactDX=(st.centerX-centerW.x)*dpr,exactDY=(st.centerY-centerW.y)*dpr;
+      var pxDX=Math.round(exactDX),pxDY=Math.round(exactDY);
+      if(Math.abs(pxDX)<pw*0.6&&Math.abs(pxDY)<ph*0.6){
+        this._panSubpixelDirty=Math.abs(exactDX-pxDX)>0.05||Math.abs(exactDY-pxDY)>0.05;
+        if(pxDX!==0||pxDY!==0){
+          // Copy through swap canvas so overlapping regions never corrupt on older Skia.
+          var swap=this._panSwap,sctx=this._panSwapCtx;
+          sctx.setTransform(1,0,0,1,0,0);
+          sctx.fillStyle=this._bgColor;
+          sctx.fillRect(0,0,pw,ph);
+          sctx.drawImage(panCanvas,pxDX,pxDY);
+          this._panCanvas=swap;this._panSwap=panCanvas;
+          this._panCtx=sctx;this._panSwapCtx=pctx;
+          panCanvas=this._panCanvas;pctx=this._panCtx;
+          st.centerX-=pxDX/dpr;st.centerY-=pxDY/dpr;
+          var pad=2/dpr;
+          var dxCss=pxDX/dpr,dyCss=pxDY/dpr;
+          // Render ONLY the 1-2 newly exposed edge strips at full native DPR.
+          if(dxCss>0){
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,minX,minY,dxCss+pad,vh);
+          } else if(dxCss<0){
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,maxX+dxCss-pad,minY,-dxCss+pad,vh);
+          }
+          if(dyCss>0){
+            var hx0=dxCss>0?minX+dxCss:minX,hx1=dxCss<0?maxX+dxCss:maxX;
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,hx0,minY,hx1-hx0,dyCss+pad);
+          } else if(dyCss<0){
+            var bx0=dxCss>0?minX+dxCss:minX,bx1=dxCss<0?maxX+dxCss:maxX;
+            this._paintVectorRect(pctx,tiles,z,zoom,size,dpr,margin,bx0,maxY+dyCss-pad,bx1-bx0,-dyCss+pad);
+          }
+        }
+        ctx.setTransform(1,0,0,1,0,0);
+        ctx.drawImage(panCanvas,0,0);
+        ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+        return;
+      }
+    }
+    // Full crisp native-DPR vector redraw into the pan buffer.
+    pctx.save();
+    pctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+    pctx.fillStyle=this._bgColor;
+    pctx.fillRect(minX,minY,vw,vh);
+    if(hasBearing){pctx.translate(w/2,h/2);pctx.rotate(br);pctx.translate(-w/2,-h/2);}
+    for(var ti=0;ti<tiles.length;ti++){
+      var t=tiles[ti];
+      pctx.save();
+      pctx.translate(t.x,t.y);
+      pctx.beginPath();
+      pctx.rect(0,0,size,size);
+      pctx.clip();
+      if(hasBearing){
+        // Reuse cached tile-local Path2D so a full repaint at a fixed zoom does
+        // not rebuild every MVT geometry from coordinate arrays.
+        this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,undefined,undefined,undefined,undefined,true);
+      } else {
+        var cx0=Math.max(0,minX-t.x),cy0=Math.max(0,minY-t.y);
+        var cx1=Math.min(size,maxX-t.x),cy1=Math.min(size,maxY-t.y);
+        if(cx1>cx0&&cy1>cy0)this._drawVectorGeomLayerSet(pctx,t.data,z,zoom,size,cx0,cy0,cx1,cy1,true);
+      }
+      pctx.restore();
+    }
+    pctx.restore();
+    st.valid=true;st.zoom=zoom;st.bearing=this.bearing;st.hasBearing=hasBearing;
+    st.styleVersion=this._styleVersion;st.w=vw;st.h=vh;st.dpr=dpr;
+    st.centerX=centerW.x;st.centerY=centerW.y;st.tileSetKey=tileSetKey;
+    this._panSubpixelDirty=false;
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.drawImage(panCanvas,0,0);
+    ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+  };
   CanvasMap.prototype.draw=function(){
-    var ctx=this.ctx;if(!ctx||!this.w||!this.h)return;
+    var ctx=this._vctx;if(!ctx||!this.w||!this.h)return;
+    // Bake any in-flight glide offset into the center so an async redraw (tile
+    // load, style change) keeps the map at its current visual position.
+    this._syncCenterFromGlide();
+    this._glide.dx=0;this._glide.dy=0;this._glidePending=null;
+    this._view.style.transform='translate3d(0px,0px,0)';
     // Reapply the geographic cap only when center/zoom/resize invalidated it.
     if(!this._clamped)this.clamp();
     this._syncLayerLists();
-    this.hits=[];
+    this.hits.length=0;
     var self=this,w=this.w,h=this.h,halfW=w/2,halfH=h/2;
+    var margin=this._viewMargin||0,vw=this._vw||w,vh=this._vh||h;
+    var minVX=-margin,minVY=-margin,maxVX=w+margin,maxVY=h+margin;
     var zoom=this.zoom,worldN=512*Math.pow(2,zoom);
     var centerW=worldWithN(this.center,worldN);
     var bearing=this.bearing,hasBearing=bearing!==0;
     var br=-bearing*DEG_TO_RAD,bco=hasBearing?Math.cos(br):1,bsi=hasBearing?Math.sin(br):0;
-    function projFast(pt){
-      var a=worldWithN(pt,worldN),dx=a.x-centerW.x,dy=a.y-centerW.y;
+    // Project an already-cached world [x,y] (no per-point Mercator trig).
+    function projWorld(a){
+      var dx=a[0]-centerW.x,dy=a[1]-centerW.y;
       if(!hasBearing)return {x:dx+halfW,y:dy+halfH};
       return {x:dx*bco-dy*bsi+halfW,y:dx*bsi+dy*bco+halfH};
     }
@@ -541,7 +1082,7 @@
           if(offlineGeometry&&offlineGeometry.type==='Point'){
             var offlineCoord=offlineGeometry.coordinates;
             if(offlineCoord[0]<minW||offlineCoord[0]>maxE||offlineCoord[1]<minS||offlineCoord[1]>maxN)continue;
-            var offlinePoint=projFast(offlineCoord),offlineGX=Math.floor(offlinePoint.x/offlinePlaceCell),offlineGY=Math.floor(offlinePoint.y/offlinePlaceCell);
+            var offlinePoint=projWorld(worldPtFor(offlineCoord,worldN)),offlineGX=Math.floor(offlinePoint.x/offlinePlaceCell),offlineGY=Math.floor(offlinePoint.y/offlinePlaceCell);
             (offlinePlaceGrid[offlineGX+'|'+offlineGY]||(offlinePlaceGrid[offlineGX+'|'+offlineGY]=[])).push(offlinePoint);
           }
         }
@@ -582,17 +1123,20 @@
       });
       console.warn('[Atlas Canvas] '+target+' label trace '+JSON.stringify({name:text,layer:layerId,action:action,lat:geo.lat.toFixed(6),lon:geo.lng.toFixed(6),textField:textField,sourceNames:sourceNames}));
     }
-    function isOverlappingPlaceLabel(nameLower,rawText,x,y,layerId){
+    function isOverlappingPlaceLabel(nameLower,rawText,x,y,layerId,prefixKey,radiusSq,reach){
       if(!nameLower)return false;
-      var radius=Math.min(160,Math.max(24,nameLower.length*8)),radiusSq=radius*radius;
-      var gx=Math.floor(x/placeLabelCell),gy=Math.floor(y/placeLabelCell),key=nameLower+'|',reach=Math.ceil(radius/placeLabelCell);
+      if(radiusSq===undefined){
+        var r0=Math.min(160,Math.max(24,nameLower.length*8));
+        radiusSq=r0*r0;prefixKey=nameLower+'|';reach=Math.ceil(r0/placeLabelCell);
+      }
+      var gx=Math.floor(x/placeLabelCell),gy=Math.floor(y/placeLabelCell);
       for(var ox=-reach;ox<=reach;ox++)for(var oy=-reach;oy<=reach;oy++){
-        var nearby=placeLabelPositions[key+(gx+ox)+'|'+(gy+oy)];
+        var nearby=placeLabelPositions[prefixKey+(gx+ox)+'|'+(gy+oy)];
         if(nearby)for(var i=0;i<nearby.length;i++){
           var dx=nearby[i].x-x,dy=nearby[i].y-y;
           var distSq=dx*dx+dy*dy;
           if(distSq<radiusSq){
-            var reportKey=nameLower+'|'+nearby[i].layer+'|'+layerId;
+            var reportKey=prefixKey+nearby[i].layer+'|'+layerId;
             if(!duplicateReports[reportKey]&&duplicateReportCount<40){
               duplicateReports[reportKey]=true;duplicateReportCount++;
               console.warn('[Atlas Canvas] overlapping place label skipped '+JSON.stringify({name:rawText,firstLayer:nearby[i].layer,duplicateLayer:layerId,distancePx:Math.round(Math.sqrt(distSq)),screen:[Math.round(x),Math.round(y)]}));
@@ -601,67 +1145,82 @@
           }
         }
       }
-      (placeLabelPositions[key+gx+'|'+gy]||(placeLabelPositions[key+gx+'|'+gy]=[])).push({x:x,y:y,layer:layerId});
+      (placeLabelPositions[prefixKey+gx+'|'+gy]||(placeLabelPositions[prefixKey+gx+'|'+gy]=[])).push({x:x,y:y,layer:layerId});
       return false;
     }
-
-    ctx.setTransform(this.dpr,0,0,this.dpr,0,0);
-    ctx.fillStyle=this._bgColor;
-    ctx.fillRect(0,0,w,h);
 
     var z=Math.min(14,Math.floor(zoom)+1),scale=Math.pow(2,zoom+1-z);
     var zoomKey=Math.round(zoom*4)/4;
     var cx=centerW.x/scale,cy=centerW.y/scale;
     var left=cx-halfW/scale,top=cy-halfH/scale,size=256*scale;
+    var dpr=this.dpr||1;
+    var useDirectVector=size*dpr>MAX_TILE_BITMAP_PX;
+    if(!useDirectVector){
+      ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
+      ctx.fillStyle=this._bgColor;
+      ctx.fillRect(minVX,minVY,vw,vh);
+    }
     var tiles=[],tileCount=Math.pow(2,z),staleRebuilds=0,needsRefinement=false;
-    var xStart=Math.floor(left/256),xEnd=Math.floor((left+w/scale)/256);
-    var yStart=Math.floor(top/256),yEnd=Math.floor((top+h/scale)/256);
+    var xStart=Math.floor((left-margin/scale)/256),xEnd=Math.floor((left+(w+margin)/scale)/256);
+    var yStart=Math.floor((top-margin/scale)/256),yEnd=Math.floor((top+(h+margin)/scale)/256);
+    var tileKeys=useDirectVector?[]:null;
     for(var tx=xStart;tx<=xEnd;tx++)
       for(var ty=yStart;ty<=yEnd;ty++){
         if(tx<0||ty<0||tx>=tileCount||ty>=tileCount)continue;
         var key='v'+z+'/'+tx+'/'+ty;
         var tile=this.tile(z,tx,ty);
         if(!tile)continue;
-        var bm=this.tileBitmaps[key];
-        var stale=!bm||bm.styleVersion!==this._styleVersion||bm.zoomKey!==zoomKey;
-        if(!bm||bm.styleVersion!==this._styleVersion){
-          bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
-        } else if(stale){
-          if(!this._pinching&&staleRebuilds<MAX_STALE_REBUILDS_PER_FRAME){
-            bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
-            staleRebuilds++;
-          } else {
-            needsRefinement=true;
-          }
+        if(useDirectVector){
+          tileKeys.push(key);
+          tiles.push({data:tile,symbols:this._getTileSymbols(key,tile,z,zoomKey),x:(tx*256-left)*scale,y:(ty*256-top)*scale});
         } else {
-          this._touchLRU(this.tileBitmapOrder,key);
+          var bm=this.tileBitmaps[key];
+          var stale=!bm||bm.styleVersion!==this._styleVersion||bm.zoomKey!==zoomKey;
+          if(!bm||bm.styleVersion!==this._styleVersion){
+            bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
+          } else if(stale){
+            if(!this._pinching&&staleRebuilds<MAX_STALE_REBUILDS_PER_FRAME){
+              bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
+              staleRebuilds++;
+            } else {
+              needsRefinement=true;
+            }
+          } else {
+            this._touchLRU(this.tileBitmapOrder,key);
+          }
+          tiles.push({bm:bm,symbols:bm.symbols,x:(tx*256-left)*scale,y:(ty*256-top)*scale});
         }
-        tiles.push({bm:bm,x:(tx*256-left)*scale,y:(ty*256-top)*scale});
       }
 
-    if(hasBearing){ctx.save();ctx.translate(halfW,halfH);ctx.rotate(br);ctx.translate(-halfW,-halfH);}
-
-    // 1. Blit cached vector tile bitmaps (fast single drawImage per tile).
+    // 1. Render map geometry at full native DPR:
+    //    - zoom <= 14 (dpr=2) / <= 15 (dpr=1): full-res per-tile bitmap blits
+    //    - higher street-level zooms: crisp vector pan buffer with edge-strip updates
     var ti,tEntry;
-    for(ti=0;ti<tiles.length;ti++){
-      tEntry=tiles[ti];
-      if(!hasBearing){
-        var dx0=Math.floor(tEntry.x),dy0=Math.floor(tEntry.y);
-        var dx1=Math.floor(tEntry.x+size),dy1=Math.floor(tEntry.y+size);
-        ctx.drawImage(tEntry.bm.canvas,dx0,dy0,dx1-dx0,dy1-dy0);
-      } else {
-        ctx.drawImage(tEntry.bm.canvas,tEntry.x,tEntry.y,size,size);
+    if(useDirectVector){
+      this._renderDirectPanBuffer(ctx,tiles,tileKeys.join(','),size,zoom,z,w,h,vw,vh,margin,dpr,centerW,hasBearing,br);
+      if(hasBearing){ctx.save();ctx.translate(halfW,halfH);ctx.rotate(br);ctx.translate(-halfW,-halfH);}
+    } else {
+      this._panState.valid=false;
+      if(hasBearing){ctx.save();ctx.translate(halfW,halfH);ctx.rotate(br);ctx.translate(-halfW,-halfH);}
+      for(ti=0;ti<tiles.length;ti++){
+        tEntry=tiles[ti];
+        if(!hasBearing){
+          var dx0=Math.floor(tEntry.x),dy0=Math.floor(tEntry.y);
+          var dx1=Math.floor(tEntry.x+size),dy1=Math.floor(tEntry.y+size);
+          ctx.drawImage(tEntry.bm.canvas,dx0,dy0,dx1-dx0,dy1-dy0);
+        } else {
+          ctx.drawImage(tEntry.bm.canvas,tEntry.x,tEntry.y,size,size);
+        }
       }
     }
 
-    // 2. Draw cached tile symbols/labels (no expression evaluation during pan).
+    // 2. Draw cached tile symbols/labels via crisp DPR label sprites (no per-frame strokeText).
     var spriteReady=this.spriteImage&&this.spriteImage.complete&&this.spriteImage.naturalWidth;
     var spriteIndex=this.spriteIndex;
-    var lastFont='',lastFill='',lastStroke='',lastLW=-1;
-    ctx.textAlign='center';
+    var lastFont='',lastFill='';
     for(ti=0;ti<tiles.length;ti++){
       tEntry=tiles[ti];
-      var syms=tEntry.bm.symbols;
+      var syms=tEntry.symbols;
       if(!syms||!syms.length)continue;
       var txBase=tEntry.x,tyBase=tEntry.y;
       for(var si=0;si<syms.length;si++){
@@ -671,13 +1230,13 @@
         var screenX,screenY;
         if(!hasBearing){screenX=drawX;screenY=drawY;}
         else{var mx=drawX-halfW,my=drawY-halfH;screenX=mx*bco-my*bsi+halfW;screenY=mx*bsi+my*bco+halfH;}
-        if(screenX<-120||screenY<-60||screenX>w+120||screenY>h+60)continue;
+        if(screenX<minVX-120||screenY<minVY-60||screenX>maxVX+120||screenY>maxVY+60)continue;
         if(sym.text&&!sym.isLine){
           if(!sym.isOfflineLayer&&isNearOfflinePlace(screenX,screenY)){
             if(sym.traceTarget)traceNamedPlaceLabel(sym.traceTarget,sym.text,sym.layerId,screenX,screenY,'suppressed-by-offline-place-label',sym.props,sym.textField);
             continue;
           }
-          var duplicate=isOverlappingPlaceLabel(sym.textLower,sym.text,screenX,screenY,sym.layerId);
+          var duplicate=isOverlappingPlaceLabel(sym.textLower,sym.text,screenX,screenY,sym.layerId,sym.labelPrefix,sym.labelRadiusSq,sym.labelReach);
           if(sym.traceTarget)traceNamedPlaceLabel(sym.traceTarget,sym.text,sym.layerId,screenX,screenY,duplicate?'suppressed':'drawn',sym.props,sym.textField);
           if(duplicate)continue;
         } else if(sym.text&&sym.traceTarget){
@@ -692,13 +1251,8 @@
           }
         }
         if(sym.text){
-          var fontStr=sym.textSize+'px sans-serif';
-          if(lastFont!==fontStr){ctx.font=fontStr;lastFont=fontStr;}
-          if(lastStroke!==sym.haloColor){ctx.strokeStyle=sym.haloColor;lastStroke=sym.haloColor;}
-          if(lastLW!==sym.haloWidth){ctx.lineWidth=sym.haloWidth;lastLW=sym.haloWidth;}
-          ctx.strokeText(sym.text,drawX,drawY);
-          if(lastFill!==sym.textColor){ctx.fillStyle=sym.textColor;lastFill=sym.textColor;}
-          ctx.fillText(sym.text,drawX,drawY);
+          var lsp=this._getLabelSprite(sym.text,sym.textSize,sym.textColor,sym.haloColor,sym.haloWidth,dpr);
+          ctx.drawImage(lsp.canvas,drawX-lsp.anchorX,drawY-lsp.anchorY,lsp.w,lsp.h);
         }
       }
     }
@@ -718,9 +1272,18 @@
         var g=f.geometry,props=f.properties||{},color=expr(p['line-color']||p['circle-color']||p['text-color'],props,zoom,0)||'#2563eb';
         if(g.type==='LineString'&&l.type==='line'){
           ctx.beginPath();
-          for(var li=0;li<g.coordinates.length;li++){
-            var lq=projFast(g.coordinates[li]);
-            if(li)ctx.lineTo(lq.x,lq.y);else ctx.moveTo(lq.x,lq.y);
+          var wpts=worldPtsFor(g.coordinates,worldN);
+          var prevLX=NaN,prevLY=NaN,lastIdx=wpts.length-1;
+          for(var li=0;li<=lastIdx;li++){
+            // Inline projection: avoid a per-vertex object allocation on every
+            // recenter (long routes otherwise churn the young generation).
+            var wp=wpts[li],ddx=wp[0]-centerW.x,ddy=wp[1]-centerW.y,lx,ly;
+            if(!hasBearing){lx=ddx+halfW;ly=ddy+halfH;}
+            else{lx=ddx*bco-ddy*bsi+halfW;ly=ddx*bsi+ddy*bco+halfH;}
+            if(!li){ctx.moveTo(lx,ly);prevLX=lx;prevLY=ly;}
+            else if(li===lastIdx||Math.abs(lx-prevLX)+Math.abs(ly-prevLY)>=0.75){
+              ctx.lineTo(lx,ly);prevLX=lx;prevLY=ly;
+            }
           }
           ctx.strokeStyle=color;ctx.lineWidth=Number(p['line-width'])||4;ctx.lineJoin='round';ctx.lineCap='round';
           var hasLineDash=!!p['line-dasharray'];
@@ -742,16 +1305,17 @@
           for(var pi2=0;pi2<paths.length;pi2++){
             var coords=paths[pi2];
             if(!coords||coords.length<2)continue;
-            var total=0,next=spacing*0.5,prevPt=projFast(coords[0]);
-            for(var sci=1;sci<coords.length;sci++){
-              var curPt=projFast(coords[sci]);
+            var wpath=worldPtsFor(coords,worldN);
+            var total=0,next=spacing*0.5,prevPt=projWorld(wpath[0]);
+            for(var sci=1;sci<wpath.length;sci++){
+              var curPt=projWorld(wpath[sci]);
               var sdx=curPt.x-prevPt.x,sdy=curPt.y-prevPt.y,len=Math.sqrt(sdx*sdx+sdy*sdy);
               if(len){
                 var angle=Math.atan2(sdy,sdx),invLen=1/len;
                 while(next<=total+len){
                   var travelled=next-total;
                   var ax=prevPt.x+sdx*(travelled*invLen),ay=prevPt.y+sdy*(travelled*invLen);
-                  if(ax>=-30&&ay>=-30&&ax<=w+30&&ay<=h+30){
+                  if(ax>=minVX-30&&ay>=minVY-30&&ax<=maxVX+30&&ay<=maxVY+30){
                     ctx.save();ctx.translate(ax,ay);ctx.rotate(angle);
                     if(spriteL&&spriteReady){
                       var sr=spriteL.pixelRatio||1,sw=spriteL.width/sr*iconSizeL,sh=spriteL.height/sr*iconSizeL;
@@ -787,9 +1351,9 @@
           }
         }
         if(g.type==='Point'&&(l.type==='circle'||l.type==='symbol')){
-          var q=projFast(g.coordinates);
-          if(q.x<-50||q.y<-50||q.x>w+50||q.y>h+50)continue;
-          self.hits.push({layer:l.id,point:q,feature:f});
+          var q=projWorld(worldPtFor(g.coordinates,worldN));
+          if(q.x<minVX-50||q.y<minVY-50||q.x>maxVX+50||q.y>maxVY+50)continue;
+          if(q.x>=-50&&q.y>=-50&&q.x<=w+50&&q.y<=h+50)self.hits.push({layer:l.id,point:q,feature:f});
           if(l.type==='circle'){
             var radius=Number(p['circle-radius'])||5;ctx.beginPath();ctx.arc(q.x,q.y,radius,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
             if(p['circle-stroke-width']){ctx.strokeStyle=expr(p['circle-stroke-color'],props,zoom,0)||'#fff';ctx.lineWidth=p['circle-stroke-width'];ctx.stroke();}
@@ -830,7 +1394,11 @@
         }
       }
     }
-    for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(projFast);
+    for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(function(pt){return projWorld(worldPtFor(pt,worldN));});
+    this._glide.valid=!needsRefinement&&!this._pinching;
+    this._glide.zoom=zoom;this._glide.bearing=bearing;this._glide.styleVersion=this._styleVersion;
+    this._glide.centerX=centerW.x;this._glide.centerY=centerW.y;this._glide.margin=margin;
+    this._glide.dx=0;this._glide.dy=0;
     this._placeLabelDuplicateReportCount=duplicateReportCount;
     this._khalifaTraceCount=khalifaTraceCount;
     if(needsRefinement&&!this._pinching)this.render();
@@ -861,7 +1429,7 @@
     if(!o.element){this.el.style.cssText='width:20px;height:20px;border:2px solid white;border-radius:50%;background:'+(o.color||'#e33');}
     this.el.style.position='absolute';this.el.style.left='0px';this.el.style.top='0px';
     this.el.style.zIndex=3;this.el.style.willChange='transform';
-    this.anchor=o.anchor||'center';this._lx=NaN;this._ly=NaN;this._la='';
+    this.anchor=o.anchor||'center';this._lx=NaN;this._ly=NaN;this._la='';this._baseX=NaN;this._baseY=NaN;
   }
   Marker.prototype.setLngLat=function(p){this.pos=ll(p);this.update();return this;};
   Marker.prototype.getLngLat=function(){return this.pos;};
@@ -870,6 +1438,16 @@
     if(!this.map||!this.pos)return;
     var p=projFn?projFn(this.pos):this.map.project(this.pos);
     var x=Math.round(p.x*10)/10,y=Math.round(p.y*10)/10;
+    if(projFn){this._baseX=x;this._baseY=y;}
+    if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
+    this._lx=x;this._ly=y;this._la=this.anchor;
+    var ty=this.anchor==='bottom'?'-100%':'-50%';
+    this.el.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,'+ty+')';
+    if(this.popup&&this.popup.node)this.popup.node.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,-110%)';
+  };
+  Marker.prototype.shiftBy=function(dx,dy){
+    if(!this.map||!this.pos||isNaN(this._baseX)||isNaN(this._baseY))return;
+    var x=this._baseX+dx,y=this._baseY+dy;
     if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
     this._lx=x;this._ly=y;this._la=this.anchor;
     var ty=this.anchor==='bottom'?'-100%':'-50%';
