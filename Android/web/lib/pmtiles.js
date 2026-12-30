@@ -760,9 +760,46 @@ var pmtiles = (() => {
       return void 0;
     });
   }
+  function getZxyRaw(header, source, cache, z, x, y, signal) {
+    return __async(this, null, function* () {
+      let rootDir = yield cache.getArrayBuffer(
+        source,
+        header.rootDirectoryOffset,
+        header.rootDirectoryLength,
+        header
+      );
+      if (header.specVersion === 1) rootDir = sortDir(rootDir);
+      const readRaw = (entry) => __async(this, null, function* () {
+        const resp = yield source.getBytes(entry.offset, entry.length, signal);
+        const bytes = new Uint8Array(resp.data);
+        const isGzip = bytes.length >= 2 && bytes[0] === 31 && bytes[1] === 139;
+        return { data: resp.data, compression: isGzip ? 2 /* Gzip */ : 1 /* None */ };
+      });
+      const rootView = new DataView(rootDir);
+      const entry = queryTile(rootView, z, x, y);
+      if (entry) return yield readRaw(entry);
+      const leafcoords = deriveLeaf(rootView, { z, x, y });
+      if (leafcoords) {
+        const leafdirEntry = queryLeafdir(rootView, leafcoords.z, leafcoords.x, leafcoords.y);
+        if (leafdirEntry) {
+          let leafDir = yield cache.getArrayBuffer(
+            source,
+            leafdirEntry.offset,
+            leafdirEntry.length,
+            header
+          );
+          if (header.specVersion === 1) leafDir = sortDir(leafDir);
+          const tileEntry = queryTile(new DataView(leafDir), z, x, y);
+          if (tileEntry) return yield readRaw(tileEntry);
+        }
+      }
+      return void 0;
+    });
+  }
   var v2_default = {
     getHeader,
-    getZxy
+    getZxy,
+    getZxyRaw
   };
 
   // adapters.ts
@@ -1662,6 +1699,59 @@ var pmtiles = (() => {
         }
         throw Error("Maximum directory depth exceeded");
       });
+    }
+    /** @hidden */
+    getZxyRawAttempt(z, x, y, signal) {
+      return __async(this, null, function* () {
+        const tileId = zxyToTileId(z, x, y);
+        const header = yield this.cache.getHeader(this.source);
+        if (header.specVersion < 3) {
+          return v2_default.getZxyRaw(header, this.source, this.cache, z, x, y, signal);
+        }
+        if (z < header.minZoom || z > header.maxZoom) return void 0;
+        let dO = header.rootDirectoryOffset;
+        let dL = header.rootDirectoryLength;
+        for (let depth = 0; depth <= 3; depth++) {
+          const directory = yield this.cache.getDirectory(this.source, dO, dL, header);
+          const entry = findTile(directory, tileId);
+          if (!entry) return void 0;
+          if (entry.runLength > 0) {
+            const resp = yield this.source.getBytes(
+              header.tileDataOffset + entry.offset,
+              entry.length,
+              signal,
+              header.etag
+            );
+            return {
+              data: resp.data,
+              compression: header.tileCompression,
+              cacheControl: resp.cacheControl,
+              expires: resp.expires
+            };
+          }
+          dO = header.leafDirectoryOffset + entry.offset;
+          dL = entry.length;
+        }
+        throw Error("Maximum directory depth exceeded");
+      });
+    }
+    /** @hidden */
+    getZxyRaw(z, x, y, signal) {
+      return __async(this, null, function* () {
+        try {
+          return yield this.getZxyRawAttempt(z, x, y, signal);
+        } catch (e) {
+          if (e instanceof EtagMismatch) {
+            this.cache.invalidate(this.source);
+            return yield this.getZxyRawAttempt(z, x, y, signal);
+          }
+          throw e;
+        }
+      });
+    }
+    /** @hidden */
+    decompressTileData(buffer, compression) {
+      return this.decompress(buffer, compression);
     }
     /**
      * Primary method to get a single tile's bytes from an archive.

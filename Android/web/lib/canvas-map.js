@@ -21,6 +21,22 @@
       perfStats={};
     },2000);
   }
+  // Recent synchronous work spans (only while PERF) so long-task and LoAF
+  // logs can attribute slow main-thread tasks to our own functions.
+  var perfOps=[];
+  function perfSpan(name,start,end){
+    if(!PERF)return;
+    perfOps.push({n:name,s:start,e:end});
+    if(perfOps.length>64)perfOps.shift();
+  }
+  function perfOpsDuring(start,end){
+    var out=[];
+    for(var i=0;i<perfOps.length;i++){
+      var o=perfOps[i],a=Math.max(o.s,start),b=Math.min(o.e,end);
+      if(b-a>=1)out.push(o.n+':'+ms(b-a));
+    }
+    return out.length?out.join(','):'none';
+  }
   if(PERF&&typeof PerformanceObserver!=='undefined'){
     try{new PerformanceObserver(function(list){list.getEntries().forEach(function(e){perfStat('longtask',e.duration);});}).observe({entryTypes:['longtask']});}catch(e){}
   }
@@ -28,10 +44,17 @@
   var RAD_TO_DEG = 180 / Math.PI;
   var MAX_DECODED_TILES = 160;
   var MAX_TILE_BITMAPS = 40;
-  var MAX_TILE_BITMAP_PX = 1000; // Prefer the reusable pan buffer at zoom 14 on DPR=2 devices.
+  var MAX_TILE_BITMAP_PX = 1024; // Use the reusable vector pan buffer at street zooms; large bitmaps are slow to build.
+  var MAX_DPR = 1.0; // software WebView: 1x cuts the composited canvas area to ~44% of 1.5x
+  var TILE_SLICE_MS = 10; // longest stretch of tile drawing before yielding to touches
+  var TILE_PRESENT_MS = 300; // show finished tiles at most this often
+  var TILE_REDRAW_BATCH_MS = 120; // group tiles that arrive close together
+  var SHARPEN_AFTER_TOUCH_MS = 300; // don't re-sharpen tiles between two quick gestures
   var MAX_TILE_BITMAP_PIXELS = 10 * 1024 * 1024;
-  var MAX_LABEL_SPRITES = 220;
+  var MAX_LABEL_SPRITES = 600; // must exceed the labels on screen, or the cache thrashes
   var MAX_STALE_REBUILDS_PER_FRAME = 2;
+  var POINT_INDEX_MIN_FEATURES = 256;
+  var POINT_INDEX_CELL = 1/262144; // normalized world cell (~256 CSS px at zoom 17)
   // Fling inertia (px / ms units), tuned to feel like MapLibre's drag pan.
   var INERTIA_MIN_SPEED = 0.12;
   var INERTIA_MAX_SPEED = 1.4;
@@ -42,9 +65,25 @@
   var PLACE_LABEL_LAYERS = {'place-labels':1,'pois':1,'public-transport':1,'sites-generic-label':1,'street-labels':1};
 
   function ll(p) { return Array.isArray(p) ? {lng:p[0],lat:p[1]} : p; }
+  // Normalized [0..1] Mercator position depends only on lng/lat, not on the
+  // current zoom. Cache it per coordinate array/object in a WeakMap so zooming
+  // (pinch, inertia, route reprojection) multiplies instead of re-running trig
+  // without adding enumerable properties to user-visible LngLat objects.
+  var normalizedCache=typeof WeakMap!=='undefined'?new WeakMap():null;
+  function normalizedPointFor(p) {
+    if(normalizedCache&&p&&typeof p==='object'){
+      var cached=normalizedCache.get(p);
+      if(cached)return cached;
+    }else if(p&&p._wn)return p._wn;
+    var q=ll(p),lat=Math.max(-MAX_LAT,Math.min(MAX_LAT,q.lat))*DEG_TO_RAD;
+    var w={x:(q.lng+180)/360,y:(1-Math.log(Math.tan(lat)+1/Math.cos(lat))/Math.PI)/2};
+    if(normalizedCache&&p&&typeof p==='object')normalizedCache.set(p,w);
+    else try{if(p)p._wn=w;}catch(e){}
+    return w;
+  }
   function worldWithN(p,n) {
-    p=ll(p); var lat=Math.max(-MAX_LAT,Math.min(MAX_LAT,p.lat))*DEG_TO_RAD;
-    return {x:(p.lng+180)/360*n,y:(1-Math.log(Math.tan(lat)+1/Math.cos(lat))/Math.PI)/2*n};
+    var w=normalizedPointFor(p);
+    return {x:w.x*n,y:w.y*n};
   }
   function world(p,z) { return worldWithN(p,512*Math.pow(2,z)); }
   function unworld(p,z) {
@@ -189,13 +228,44 @@
   }
 
   // Decode vector tiles away from the UI thread when Blob workers are allowed.
-  // The original synchronous decoder remains the compatibility fallback.
+  // Compressed tile buffers are transferred to the worker; only compatibility
+  // fallbacks return to the main thread for decompression.
   var tileDecoderWorker=null, tileDecoderWorkerFailed=false;
   var tileDecodeJobs=Object.create(null), tileDecodeSequence=0;
-  function decodeTileFallback(buffer,callback){
+  function decodeTileFallback(buffer,compression,callback,archive){
     var started=performance.now();
-    try{callback(decodeTile(buffer),performance.now()-started,false,null);}
-    catch(error){callback(null,performance.now()-started,false,error);}
+    var settled=false;
+    function done(decoded,error){
+      if(settled)return;settled=true;
+      var took=performance.now()-started;
+      perfSpan('decodeMain',started,performance.now());
+      try{callback(decoded,took,false,error||null);}catch(e){console.error('[Atlas Canvas] decode fallback callback',e);}
+    }
+    function parse(dec){
+      try{done(decodeTile(dec),null);}catch(error){done(null,error);}
+    }
+    if(compression===2){
+      // PMTiles owns the fflate fallback. This is used only when Workers or
+      // worker DecompressionStream are unavailable, never on the normal path.
+      if(archive&&typeof archive.decompressTileData==='function'){
+        try{
+          Promise.resolve(archive.decompressTileData(buffer,compression)).then(parse,function(err){done(null,err);});
+        }catch(error){done(null,error);}
+        return;
+      }
+      if(typeof DecompressionStream==='undefined'||typeof Response==='undefined'){
+        done(null,new Error('gzip fallback unavailable (no archive decompressor or DecompressionStream)'));
+        return;
+      }
+      try{
+        var stream=new Response(buffer).body;
+        if(!stream){done(null,new Error('no response body for gzip fallback'));return;}
+        var gz=stream.pipeThrough(new DecompressionStream('gzip'));
+        new Response(gz).arrayBuffer().then(parse,function(err){done(null,err);});
+      }catch(error){done(null,error);}
+      return;
+    }
+    parse(buffer);
   }
   function getTileDecoderWorker(){
     if(tileDecoderWorker||tileDecoderWorkerFailed)return tileDecoderWorker;
@@ -212,19 +282,34 @@
         'var packed='+packed.toString()+';',
         'var value='+value.toString()+';',
         'var decodeTile='+decodeTile.toString()+';',
-        "self.onmessage=function(e){var started=performance.now();try{var layers=decodeTile(e.data.buffer);self.postMessage({id:e.data.id,layers:layers,decodeMs:performance.now()-started});}catch(error){self.postMessage({id:e.data.id,error:String(error&&error.message||error)});}};"
+        "self.postMessage({type:'ready',gzip:typeof DecompressionStream!=='undefined'&&typeof Response!=='undefined'});",
+        "self.onmessage=function(e){var data=e.data||{};if(data.type==='decode'){var started=performance.now();function sendError(error){self.postMessage({id:data.id,error:String(error&&error.message||error),decodeMs:performance.now()-started});}function run(buf){try{var layers=decodeTile(buf);self.postMessage({id:data.id,layers:layers,decodeMs:performance.now()-started});}catch(error){sendError(error);}}if(data.compression===2){if(typeof DecompressionStream!=='undefined'&&typeof Response!=='undefined'){try{var stream=new Response(data.buffer).body;if(!stream){sendError(new Error('no gzip response body'));return;}var gz=stream.pipeThrough(new DecompressionStream('gzip'));new Response(gz).arrayBuffer().then(run,sendError);}catch(error){sendError(error);}}else{self.postMessage({id:data.id,needsMainDecompress:true});}}else{run(data.buffer);}}};"
       ].join('\n');
       var blobUrl=URL.createObjectURL(new Blob([workerSource],{type:'application/javascript'}));
       var worker=new Worker(blobUrl);
       worker._atlasBlobUrl=blobUrl;
       worker.onmessage=function(event){
-        var data=event.data||{},job=tileDecodeJobs[data.id];
+        var data=event.data||{};
+        if(data.type==='ready'){
+          perfLog('DECOMP mode='+(data.gzip?'worker-stream':'main-fallback')+' transfer=on');
+          return;
+        }
+        var job=tileDecodeJobs[data.id];
         if(!job)return;
+        if(data.needsMainDecompress){
+          decodeTileFallback(job.buffer,job.compression,function(decoded,decodeMs,workerUsed,error){
+            delete tileDecodeJobs[data.id];
+            job.callback(decoded,decodeMs,false,error);
+          },job.archive);
+          return;
+        }
         delete tileDecodeJobs[data.id];
+        var cbStart=performance.now();
         if(data.error)job.callback(null,Number(data.decodeMs)||0,true,new Error(data.error));
         else job.callback(data.layers,Number(data.decodeMs)||0,true,null);
+        perfSpan('decodeCb',cbStart,performance.now());
       };
-      worker.onerror=function(){
+      worker.onerror=function(event){
         tileDecoderWorkerFailed=true;
         perfLog('DECODER mode=main reason=worker-runtime-failed');
         try{worker.terminate();}catch(ignore){}
@@ -233,29 +318,34 @@
         var ids=Object.keys(tileDecodeJobs);
         for(var i=0;i<ids.length;i++){
           var job=tileDecodeJobs[ids[i]];delete tileDecodeJobs[ids[i]];
-          decodeTileFallback(job.buffer,job.callback);
+          decodeTileFallback(job.buffer,job.compression,job.callback,job.archive);
         }
       };
       tileDecoderWorker=worker;
-      perfLog('DECODER mode=worker');
+      perfLog('DECODER mode=worker transfer=on');
     }catch(error){
       tileDecoderWorkerFailed=true;
       perfLog('DECODER mode=main reason=worker-init-failed');
     }
     return tileDecoderWorker;
   }
-  function decodeTileAsync(buffer,callback){
+  function decodeTileAsync(buffer,compression,callback,archive){
     var worker=getTileDecoderWorker();
-    if(!worker){decodeTileFallback(buffer,callback);return;}
+    if(!worker){decodeTileFallback(buffer,compression,callback,archive);return;}
     var id=++tileDecodeSequence;
-    tileDecodeJobs[id]={buffer:buffer,callback:callback};
+    var transferBuffer;
+    if(buffer instanceof ArrayBuffer)transferBuffer=buffer;
+    else if(ArrayBuffer.isView&&ArrayBuffer.isView(buffer))transferBuffer=buffer.buffer.slice(buffer.byteOffset,buffer.byteOffset+buffer.byteLength);
+    else transferBuffer=new Uint8Array(buffer).buffer;
+    // Keep one backup for the worker-runtime / unsupported-decompression path,
+    // then transfer ownership of the actual bytes instead of structured-cloning.
+    var backup=transferBuffer.slice(0);
+    tileDecodeJobs[id]={buffer:backup,compression:compression,callback:callback,archive:archive};
     try{
-      // Clone rather than transfer the small compressed buffer so a worker
-      // startup/runtime failure can still fall back without fetching the tile again.
-      worker.postMessage({id:id,buffer:buffer});
+      worker.postMessage({type:'decode',id:id,buffer:transferBuffer,compression:compression},[transferBuffer]);
     }catch(error){
       var job=tileDecodeJobs[id];delete tileDecodeJobs[id];
-      decodeTileFallback(job.buffer,job.callback);
+      decodeTileFallback(job.buffer,job.compression,job.callback,job.archive);
     }
   }
 
@@ -313,14 +403,15 @@
     if(op==='>') return vx>vy; if(op==='>=') return vx>=vy; if(op==='<') return vx<vy; if(op==='<=') return vx<=vy;
     return undefined;
   }
-  // Cache tile-local vector paths so rebuilding bitmaps or drawing without
-  // bitmaps does not rebuild every MVT geometry from coordinate arrays.
-  function cachedMvtPath(f,size,close) {
+  // Cache every vector path in a fixed 256-unit tile space instead of in
+  // rendered screen pixels. The draw transform scales that path to the current
+  // zoom, so zooming and rebuilding bitmaps never invalidate the Path2D cache.
+  function cachedMvtPath(f,close) {
     if(typeof Path2D==='undefined')return null;
-    var key=size.toFixed(3)+(close?'p':'l'),cache=f._atlasPathCache||(f._atlasPathCache=[]);
-    for(var ci=0;ci<cache.length;ci++)if(cache[ci].key===key)return cache[ci].path;
+    var key=close?'p':'l',cache=f._atlasPathCache||(f._atlasPathCache={});
+    if(cache[key])return cache[key];
     var path=new Path2D();
-    var invExt=size/f.extent;
+    var invExt=256/f.extent;
     for(var pi=0;pi<f.paths.length;pi++){
       var points=f.paths[pi];
       for(var i=0;i<points.length;i++){
@@ -329,7 +420,8 @@
       }
       if(close)path.closePath();
     }
-    cache.push({key:key,path:path});if(cache.length>3)cache.shift();return path;
+    cache[key]=path;
+    return path;
   }
   // Style filters only change when their expression or tile zoom changes. Reusing
   // the result avoids re-running nested MapLibre expressions for every rebuild.
@@ -358,6 +450,150 @@
     f._atlasBBox=box;
     return box;
   }
+  // Large GeoJSON sources (places-labels: ~30k points, custom-place-sprites:
+  // ~26k points, stops-csv: ~8k points) used to be scanned feature-by-feature
+  // on every frame. Index their points once in normalized-world cells and scan
+  // only the cells overlapping the viewport. The build is sliced in the
+  // background so the first high-zoom draw does not pay the whole setup cost.
+  function featureArrayOf(data) {
+    if(!data)return null;
+    if(data.type==='FeatureCollection')return data.features||null;
+    return [data];
+  }
+  function createGeoPointIndex(data,features) {
+    return {data:data,features:features,points:[],nonPoints:[],cells:Object.create(null),built:0,complete:false};
+  }
+  function stepGeoPointIndex(idx,deadline) {
+    var features=idx.features,cell=POINT_INDEX_CELL,grid=Math.round(1/cell),cells=idx.cells;
+    var i=idx.built,n=features.length;
+    for(;i<n;i++){
+      var f=features[i];
+      var entry={f:f,i:i,pt:false};
+      var g=f&&f.geometry;
+      if(g&&g.type==='Point'&&g.coordinates&&g.coordinates.length>=2){
+        var wn=normalizedPointFor(g.coordinates);
+        var x=wn.x,y=wn.y;
+        entry.pt=true;entry.x=x;entry.y=y;
+        var cx=Math.floor(x/cell),cy=Math.floor(y/cell);
+        if(cx<0)cx=0;else if(cx>=grid)cx=grid-1;
+        if(cy<0)cy=0;else if(cy>=grid)cy=grid-1;
+        var key=cx*grid+cy;
+        (cells[key]||(cells[key]=[])).push(entry);
+        idx.points.push(entry);
+      } else {
+        idx.nonPoints.push(entry);
+      }
+      if(deadline!==Infinity&&(i&255)===255&&performance.now()>deadline){i++;break;}
+    }
+    idx.built=i;
+    if(i>=n){idx.complete=true;return true;}
+    return false;
+  }
+  function onGeoIndexComplete(src,idx) {
+    perfLog('GEOINDEX built id='+(src._atlasId||'?')+' features='+idx.features.length+' points='+idx.points.length);
+    var owner=src._atlasOwner;
+    // Only duplicate suppression for places-labels depends on completeness for
+    // visual correctness. Redraw once if that index finishes after a high-zoom
+    // frame already fell back to the linear scan.
+    if(owner&&src._atlasId==='places-labels'&&owner.sources[src._atlasId]===src&&owner._drawn&&
+       owner.zoom>=owner.placeLabelMinZoom&&!owner._interacting&&!owner._inertia&&!owner._pinching&&!owner._wheelTimer){
+      owner.render('geo-index-ready');
+    }
+  }
+  function scheduleGeoPointIndex(src,delay) {
+    var idx=src._atlasPointIndex;
+    if(!idx||idx.complete||src._atlasIndexTimer)return;
+    src._atlasIndexTimer=setTimeout(function(){
+      src._atlasIndexTimer=0;
+      if(src._atlasPointIndex!==idx||idx.complete)return;
+      var geoStart=performance.now();
+      if(stepGeoPointIndex(idx,5))onGeoIndexComplete(src,idx);
+      else scheduleGeoPointIndex(src,16);
+      perfSpan('geoSlice',geoStart,performance.now());
+    },delay||0);
+  }
+  function resetGeoPointIndex(src) {
+    if(!src)return;
+    if(src._atlasIndexTimer){clearTimeout(src._atlasIndexTimer);src._atlasIndexTimer=0;}
+    src._atlasPointIndex=null;
+  }
+  // Returns null for small sources (they stay on the original linear scan).
+  // Large sources build their index in 5ms background slices; draw() uses the
+  // index only once complete, falling back to the linear scan in the meantime.
+  function ensureGeoPointIndex(src) {
+    if(!src)return null;
+    var data=src.data,features=featureArrayOf(data);
+    if(!features||features.length<POINT_INDEX_MIN_FEATURES)return null;
+    var idx=src._atlasPointIndex;
+    if(!idx||idx.data!==data){
+      if(src._atlasIndexTimer){clearTimeout(src._atlasIndexTimer);src._atlasIndexTimer=0;}
+      idx=src._atlasPointIndex=createGeoPointIndex(data,features);
+      scheduleGeoPointIndex(src,0);
+    } else if(!idx.complete&&!src._atlasIndexTimer){
+      scheduleGeoPointIndex(src,16);
+    }
+    return idx;
+  }
+  function geoEntryCompare(a,b){return a.i-b.i;}
+  function queryGeoPointIndex(idx,nx0,ny0,nx1,ny1) {
+    var cell=POINT_INDEX_CELL,grid=Math.round(1/cell),cells=idx.cells,points=idx.points;
+    var out=[];
+    if(points.length){
+      var cx0=Math.floor(nx0/cell),cy0=Math.floor(ny0/cell),cx1=Math.floor(nx1/cell),cy1=Math.floor(ny1/cell);
+      if(cx0<0)cx0=0;if(cy0<0)cy0=0;if(cx1>=grid)cx1=grid-1;if(cy1>=grid)cy1=grid-1;
+      var span=(cx1>=cx0&&cy1>=cy0)?(cx1-cx0+1)*(cy1-cy0+1):0;
+      if(span>0&&span<=2048&&span*4<=points.length+256){
+        for(var cx=cx0;cx<=cx1;cx++)for(var cy=cy0;cy<=cy1;cy++){
+          var arr=cells[cx*grid+cy];
+          if(!arr)continue;
+          for(var k=0;k<arr.length;k++){
+            var e=arr[k];
+            if(e.x>=nx0&&e.x<=nx1&&e.y>=ny0&&e.y<=ny1)out.push(e);
+          }
+        }
+      } else {
+        for(var pi=0;pi<points.length;pi++){
+          var pe=points[pi];
+          if(pe.x>=nx0&&pe.x<=nx1&&pe.y>=ny0&&pe.y<=ny1)out.push(pe);
+        }
+      }
+      if(out.length>1)out.sort(geoEntryCompare);
+    }
+    var non=idx.nonPoints;
+    if(!non.length)return out;
+    if(!points.length||!out.length)return non;
+    // Keep original FeatureCollection order when a source mixes points and lines/polygons.
+    var merged=[],a=0,b=0;
+    while(a<out.length&&b<non.length){
+      if(out[a].i<non[b].i)merged.push(out[a++]);else merged.push(non[b++]);
+    }
+    while(a<out.length)merged.push(out[a++]);
+    while(b<non.length)merged.push(non[b++]);
+    return merged;
+  }
+  function geoIndexNear(idx,qx,qy,r) {
+    var points=idx&&idx.points;
+    if(!points||!points.length)return false;
+    var cell=POINT_INDEX_CELL,grid=Math.round(1/cell),cells=idx.cells,r2=r*r;
+    var cx0=Math.floor((qx-r)/cell),cy0=Math.floor((qy-r)/cell),cx1=Math.floor((qx+r)/cell),cy1=Math.floor((qy+r)/cell);
+    if(cx0<0)cx0=0;if(cy0<0)cy0=0;if(cx1>=grid)cx1=grid-1;if(cy1>=grid)cy1=grid-1;
+    if(cx1-cx0>64||cy1-cy0>64){
+      for(var i=0;i<points.length;i++){
+        var p=points[i],dx=p.x-qx,dy=p.y-qy;
+        if(dx*dx+dy*dy<r2)return true;
+      }
+      return false;
+    }
+    for(var cx=cx0;cx<=cx1;cx++)for(var cy=cy0;cy<=cy1;cy++){
+      var arr=cells[cx*grid+cy];
+      if(!arr)continue;
+      for(var k=0;k<arr.length;k++){
+        var e=arr[k],ex=e.x-qx,ey=e.y-qy;
+        if(ex*ex+ey*ey<r2)return true;
+      }
+    }
+    return false;
+  }
   function getTraceTarget(textLower) {
     if(textLower.indexOf('khalifa')>=0||textLower.indexOf('\u062e\u0644\u064a\u0641\u0629')>=0)return 'Khalifa';
     if(textLower.indexOf('george')>=0||textLower.indexOf('\u062c\u0648\u0631\u062c')>=0)return 'George';
@@ -382,25 +618,38 @@
     this._tilesPendingRedraw=false;
     this._viewMargin=0;
     this._glide={valid:false,zoom:-1,bearing:0,styleVersion:0,centerX:0,centerY:0,margin:0,dx:0,dy:0};
-    this._pinchView=null;
+    this._pinchView=null; this._pinchApplyFrame=0;
     this._inertia=null; this._inertiaFrame=0;
     this._glideApplyFrame=0; this._glidePending=null;
     this.hits=[]; this.ready=false;
     this._pWhy={}; this._pBuilds=0; this._pBuildMs=0; this._pSymMs=0; this._pMode=''; this._pGlides=0; this._pDraws=0; this._watching=false; this._watchUntil=0;
+    this._queue=[]; this._job=null; this._pumpTimer=0; this._unshown=0; this._shownAt=0; this._touchEnded=-1e9; this._holdTimer=0; this._benched=false;
+    this._tileFetchQueue=[]; this._tileFetchActive=0; this._tileFetchLimit=3; this._tileFetchSeq=0; this._viewEpoch=0; this._tileFetchPumping=false;
     this._frameId=0; this._drawn=null; this._wheelTimer=0;
+    this._tileReq=0; this._tileDone=0; this._tileStale=0; this._viewKeys=null; this._pMaxDecodeQ=0;
+    this._envLogged=false; this._benchRunning=false; this._rangeBenched=false; this._rangeBenchActive=false;
     this._styleVersion=1; this._clamped=false; this._interacting=false; this._pinching=false;
     this.el.innerHTML=''; this.el.style.touchAction='none'; this.el.style.overflow='hidden';
+    // One painted canvas doubles as the input surface. Keeping a second
+    // full-screen transparent canvas stacked above it doubled the compositor
+    // work on the software WebView.
     this._view=document.createElement('canvas');
-    this._view.style.cssText='position:absolute;left:0;top:0;pointer-events:none;z-index:0;will-change:transform;';
+    this._view.style.cssText='position:absolute;left:0;top:0;touch-action:none;z-index:0;will-change:transform;';
     this.el.appendChild(this._view);
     try { this._vctx=this._view.getContext('2d',{alpha:false})||this._view.getContext('2d'); }
     catch(e) { this._vctx=this._view.getContext('2d'); }
-    this.canvas=document.createElement('canvas');
-    this.canvas.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none;z-index:1;';
-    this.el.appendChild(this.canvas);
+    // The canvas buffer is padded off screen for cheap panning, but external
+    // code expects getCanvas().clientWidth/Height to be the visible viewport.
+    try {
+      Object.defineProperty(this._view,'clientWidth',{configurable:true,get:function(){return self.w||0;}});
+      Object.defineProperty(this._view,'clientHeight',{configurable:true,get:function(){return self.h||0;}});
+    } catch(e) {}
+    this.canvas=this._view;
     this.ctx=this._vctx;
     this.setStyle(opts.style);
     this.archive=new pmtiles.PMTiles(new URL('./data/pmtiles/tunis.pmtiles',location.href).href);
+    this._instrumentArchive();
+    this._observePerf();
     // Use the same local sprite sheet as the WebGL style.
     this.spriteImage=new Image();
     this.spriteImage.onload=function(){self.render();};
@@ -413,6 +662,7 @@
       this.resizeObserver=new ResizeObserver(function(){self.resize();});
       this.resizeObserver.observe(this.el);
     }
+    if(PERF)setTimeout(function(){self._rangeBench();},5000);
     setTimeout(function(){self.ready=true;self.fire('load',{});self.render();},0);
   }
   CanvasMap.prototype._invalidateStyle=function(){
@@ -451,11 +701,38 @@
   CanvasMap.prototype.once=function(type,fn) {var self=this;function cb(e){self.off(type,cb);fn(e);}return this.on(type,cb);};
   CanvasMap.prototype.off=function(type,fn){this.events[type]=(this.events[type]||[]).filter(function(h){return h.fn!==fn;});return this;};
   CanvasMap.prototype.fire=function(type,e) {var self=this;(this.events[type]||[]).slice().forEach(function(h){if(!h.layer) h.fn(e); else if(e.point){var f=self.queryRenderedFeatures(e.point,{layers:Array.isArray(h.layer)?h.layer:[h.layer]});if(f.length){var ev=Object.assign({},e,{features:f});h.fn(ev);}}});return this;};
-  CanvasMap.prototype.setStyle=function(style) {var self=this;this.layers=[];this.sources={};(style.layers||[]).forEach(function(l){self.layers.push(l);});Object.keys(style.sources||{}).forEach(function(k){self.addSource(k,style.sources[k]);});this._invalidateStyle();};
+  CanvasMap.prototype.setStyle=function(style) {
+    var self=this,oldSources=this.sources;
+    Object.keys(oldSources).forEach(function(k){resetGeoPointIndex(oldSources[k]);if(oldSources[k])oldSources[k]._atlasOwner=null;});
+    this.layers=[];this.sources={};
+    (style.layers||[]).forEach(function(l){self.layers.push(l);});
+    Object.keys(style.sources||{}).forEach(function(k){self.addSource(k,style.sources[k]);});
+    this._invalidateStyle();
+  };
   CanvasMap.prototype.isStyleLoaded=function(){return this.ready;};
-  CanvasMap.prototype.addSource=function(id,src){var obj=Object.assign({},src);obj.setData=function(d){obj.data=d;self._glide.valid=false;selfRender();return obj;};var self=this;function selfRender(){self.render();}this.sources[id]=obj;return this;};
+  CanvasMap.prototype.addSource=function(id,src){
+    var self=this,obj=Object.assign({},src);
+    obj._atlasId=id;obj._atlasOwner=this;
+    ensureGeoPointIndex(obj);
+    obj.setData=function(d){
+      obj.data=d;
+      resetGeoPointIndex(obj);
+      ensureGeoPointIndex(obj);
+      self._glide.valid=false;
+      self.render();
+      return obj;
+    };
+    this.sources[id]=obj;
+    return obj;
+  };
   CanvasMap.prototype.getSource=function(id){return this.sources[id];};
-  CanvasMap.prototype.removeSource=function(id){delete this.sources[id];return this;};
+  CanvasMap.prototype.removeSource=function(id){
+    var s=this.sources[id];
+    resetGeoPointIndex(s);
+    if(s){s._atlasOwner=null;}
+    delete this.sources[id];
+    return this;
+  };
   CanvasMap.prototype.getLayer=function(id){for(var i=0;i<this.layers.length;i++)if(this.layers[i].id===id)return this.layers[i];return undefined;};
   CanvasMap.prototype.addLayer=function(l,before){var i=this.layers.findIndex(function(x){return x.id===before;});if(i<0)this.layers.push(l);else this.layers.splice(i,0,l);this._invalidateStyle();this.render();return this;};
   CanvasMap.prototype.removeLayer=function(id){this.layers=this.layers.filter(function(l){return l.id!==id;});this._invalidateStyle();this.render();return this;};
@@ -595,8 +872,7 @@
     var b=this.limits;
     var viewW=this.w||this.el.clientWidth,viewH=this.h||this.el.clientHeight;
     if(!viewW||!viewH){
-      this.center.lng=Math.max(b.w,Math.min(b.e,this.center.lng));
-      this.center.lat=Math.max(b.s,Math.min(b.n,this.center.lat));
+      this.center={lng:Math.max(b.w,Math.min(b.e,this.center.lng)),lat:Math.max(b.s,Math.min(b.n,this.center.lat))};
       this._clamped=true;
       return;
     }
@@ -642,17 +918,18 @@
   CanvasMap.prototype.resize=function(){
     var w=this.el.clientWidth,h=this.el.clientHeight;
     if(!w||!h)return this;
-    var d=Math.min(2,window.devicePixelRatio||1);
+    var d=Math.min(MAX_DPR,window.devicePixelRatio||1);
     if(this.w===w&&this.h===h&&this.dpr===d)return this;
-    var m=192; // off-screen padding: fewer redraws while dragging
+    var m=96; // off-screen padding; every extra pixel costs time without a GPU
     var vw=w+m*2,vh=h+m*2;
     this.w=w;this.h=h;this.dpr=d;this._viewMargin=m;this._vw=vw;this._vh=vh;
     this._view.width=Math.round(vw*d);this._view.height=Math.round(vh*d);
     this._view.style.left=-m+'px';this._view.style.top=-m+'px';
     this._view.style.width=vw+'px';this._view.style.height=vh+'px';
     this._view.style.transform='translate3d(0px,0px,0)';
+    if(PERF&&!this._benched){this._benched=true;this._bench();}
     perfLog('DEVICE view='+w+'x'+h+' dpr='+d+' buffer='+this._view.width+'x'+this._view.height);
-    this.canvas.width=Math.round(w*d);this.canvas.height=Math.round(h*d);
+    if(PERF&&!this._envLogged){this._envLogged=true;this._logEnv();}
     this._cancelInertia();
     this._glide.valid=false;this._glide.dx=0;this._glide.dy=0;
     this._panState.valid=false;
@@ -681,10 +958,16 @@
       var zScale=Math.pow(2,self.zoom-pv.zoom);
       var rot=(pv.bearing-self.bearing);
       self._view.style.transform='translate3d(0px,0px,0) rotate('+rot+'deg) scale('+zScale+')';
-      // Keep DOM markers in sync with the rotating canvas during pinch so they
-      // don't lag behind the map rotation.
-      for(var i=0;i<self.markers.length;i++){
-        self.markers[i].update(function(p){return self.project(p);});
+      // Keep DOM markers in sync with the rotating/scaling canvas during pinch
+      // so they don't lag behind. Reuse one projection setup for all markers.
+      if(self.markers.length){
+        var cw=world(self.center,self.zoom),n=512*Math.pow(2,self.zoom);
+        var mr=-self.bearing*DEG_TO_RAD,mco=Math.cos(mr),msi=Math.sin(mr),mhw=self.w/2,mhh=self.h/2;
+        function markerProj(pt){
+          var a=worldPtFor(pt,n),dx=a[0]-cw.x,dy=a[1]-cw.y;
+          return {x:dx*mco-dy*msi+mhw,y:dx*msi+dy*mco+mhh};
+        }
+        for(var i=0;i<self.markers.length;i++)self.markers[i].update(markerProj);
       }
     }
     function sample(t,x,y){
@@ -692,14 +975,19 @@
       while(samples.length>2&&t-samples[0].t>INERTIA_SAMPLE_WINDOW)samples.shift();
       if(samples.length>12)samples.shift();
     }
-    this.canvas.addEventListener('pointerdown',function(e){
+    // Listen on the container, not the canvas itself: the canvas is scaled and
+    // rotated during pinch, while this.el always covers the whole viewport.
+    // Ignore events that started on markers/popups/controls above the canvas.
+    function isMapTarget(e){return e.target===self.canvas||e.target===self.el;}
+    this.el.addEventListener('pointerdown',function(e){
+      if(!isMapTarget(e))return;
       self._watch('touch');
       self._cancelInertia();
       self._syncCenterFromGlide();
       samples.length=0;
-      rect=self.canvas.getBoundingClientRect();
+      rect=self.el.getBoundingClientRect();
       var p=point(e);pts[e.pointerId]=p;
-      try{self.canvas.setPointerCapture(e.pointerId);}catch(err){}
+      try{self.el.setPointerCapture(e.pointerId);}catch(err){}
       var cw=world(self.center,self.zoom);
       drag={p:p,c:cw,bounds:self.bearing===0?self._computePanBounds(cw,self.zoom):null};
       moved=false;pinch=distance();pinchAngle=angle();
@@ -708,7 +996,7 @@
         self._pinchView={zoom:self.zoom,bearing:self.bearing};
       }
     });
-    this.canvas.addEventListener('pointermove',function(e){
+    this.el.addEventListener('pointermove',function(e){
       if(!pts[e.pointerId])return;
       var p=point(e);pts[e.pointerId]=p;
       var dist=distance();
@@ -720,7 +1008,15 @@
         self.zoom=Math.max(2,Math.min(24,self.zoom+Math.log(dist/pinch)/Math.LN2));
         pinch=dist;pinchAngle=nextAngle;moved=true;
         self._pinching=true;self._clamped=false;
-        if(self._pinchView){applyPinchGPU();}
+        if(self._pinchView){
+          // Coalesce touch moves to one transform write per animation frame.
+          if(!self._pinchApplyFrame){
+            self._pinchApplyFrame=requestAnimationFrame(function(){
+              self._pinchApplyFrame=0;
+              if(self._pinchView)applyPinchGPU();
+            });
+          }
+        }
         else{self.render();}
         return;
       }
@@ -785,10 +1081,12 @@
         var wasPinching=self._pinching;
         var hadGlide=self._glide.dx!==0||self._glide.dy!==0;
         self._interacting=false;self._pinching=false;
-        self._pinchView=null;
+        if(self._pinchApplyFrame){cancelAnimationFrame(self._pinchApplyFrame);self._pinchApplyFrame=0;}
+        self._pinchView=null;self._touchEnded=performance.now();
         if(!moved&&e.type==='pointerup'){
           self.fire('click',{point:p,lngLat:self.unproject(p),originalEvent:e});
           if(self._flushPendingTileRedraw())self.render();
+          self._pumpTiles();self._pumpTileFetches();
         } else {
           var fling=false;
           if(!wasPinching&&e.type==='pointerup'&&samples.length>=2){
@@ -806,6 +1104,7 @@
               if(wasPinching){self._panState.valid=false;self._glide.valid=false;}
               self.render();
             }
+            self._pumpTiles();self._pumpTileFetches();
             self.fire('moveend',{});self.fire('zoomend',{});
           }
         }
@@ -813,7 +1112,9 @@
       } else {
         pinch=distance();pinchAngle=angle();
         if(pinch===0){
-          self._pinching=false;self._pinchView=null;
+          self._pinching=false;
+          if(self._pinchApplyFrame){cancelAnimationFrame(self._pinchApplyFrame);self._pinchApplyFrame=0;}
+          self._pinchView=null;
           self._syncCenterFromGlide();
           samples.length=0;
           var remKey=Object.keys(pts)[0],rcw=world(self.center,self.zoom);
@@ -825,8 +1126,8 @@
         }
       }
     }
-    this.canvas.addEventListener('pointerup',end);this.canvas.addEventListener('pointercancel',end);
-    this.canvas.addEventListener('wheel',function(e){e.preventDefault();self._wheelZoom(e);},{passive:false});
+    this.el.addEventListener('pointerup',end);this.el.addEventListener('pointercancel',end);
+    this.el.addEventListener('wheel',function(e){if(!isMapTarget(e))return;e.preventDefault();self._wheelZoom(e);},{passive:false});
     window.addEventListener('resize',function(){self.resize();});
   };
   // Zoom toward the cursor. Scale the already-drawn canvas while the wheel is
@@ -838,7 +1139,7 @@
     this._syncCenterFromGlide();
     var px=e.deltaY*(e.deltaMode===1?40:e.deltaMode===2?800:1);
     var dz=Math.max(-0.5,Math.min(0.5,-px*(e.ctrlKey?0.01:1/300)));
-    var rect=this.canvas.getBoundingClientRect();
+    var rect=this.el.getBoundingClientRect();
     var p={x:e.clientX-rect.left,y:e.clientY-rect.top};
     var anchor=this.unproject(p);
     this.zoom=Math.max(2,Math.min(24,this.zoom+dz));
@@ -859,21 +1160,243 @@
     clearTimeout(this._wheelTimer);
     this._wheelTimer=setTimeout(function(){self.render('wheel-end');self.fire('moveend',{});self.fire('zoomend',{});},120);
   };
+  CanvasMap.prototype._logEnv=function(){
+    var ua='';
+    try{ua=String(navigator.userAgent||'').replace(/\s+/g,' ');}catch(e){}
+    var loaf=false;
+    try{loaf=!!(typeof PerformanceObserver!=='undefined'&&PerformanceObserver.supportedEntryTypes&&PerformanceObserver.supportedEntryTypes.indexOf('long-animation-frame')>=0);}catch(e){}
+    perfLog('ENV ua='+ua+' cores='+(navigator.hardwareConcurrency||'?')+' decomp='+(typeof DecompressionStream!=='undefined'?'stream':'sync')+' loaf='+(loaf?'1':'0'));
+  };
+  CanvasMap.prototype._instrumentArchive=function(){
+    var archive=this.archive;if(!archive)return;
+    var src=archive.source;
+    if(src&&typeof src.getBytes==='function'){
+      var origBytes=src.getBytes.bind(src);
+      src.getBytes=function(offset,length,signal,etag){
+        var t0=performance.now();
+        var p=origBytes(offset,length,signal,etag);
+        if(p&&typeof p.then==='function'){
+          return p.then(function(res){
+            var took=performance.now()-t0;
+            perfStat('rangeFetch',took);
+            if(took>50)perfLog('RANGE off='+offset+' len='+length+' took='+ms(took)+'ms');
+            return res;
+          });
+        }
+        return p;
+      };
+    }
+    if(typeof archive.decompress==='function'){
+      var origDec=archive.decompress.bind(archive),firstDec=true;
+      archive.decompress=function(buf,compression){
+        // pmtiles.defaultDecompress picks the same path: gzip uses
+        // DecompressionStream when present, otherwise synchronous fflate.
+        var mode=compression===2?(typeof DecompressionStream!=='undefined'?'stream':'sync'):'none';
+        var bytes=Math.round(((buf&&buf.byteLength)||0)/1024);
+        var t0=performance.now();
+        var out=origDec(buf,compression);
+        var callMs=performance.now()-t0;
+        if(mode==='sync'){
+          perfStat('tileDecompressMain',callMs);
+          perfSpan('decompSync',t0,t0+callMs);
+          if(firstDec||callMs>SLOW_DRAW_MS)perfLog('DECOMP mode=sync ms='+ms(callMs)+' bytes='+bytes+'KB');
+          firstDec=false;
+          return out;
+        }
+        if(mode==='stream'&&out&&typeof out.then==='function'){
+          return out.then(function(res){
+            var total=performance.now()-t0;
+            perfStat('tileDecompress',total);
+            if(firstDec||total>60)perfLog('DECOMP mode=stream ms='+ms(total)+' setup='+ms(callMs)+' bytes='+bytes+'KB');
+            firstDec=false;
+            return res;
+          });
+        }
+        if(firstDec){perfLog('DECOMP mode='+mode+' ms='+ms(callMs)+' bytes='+bytes+'KB');firstDec=false;}
+        return out;
+      };
+    }
+  };
+  CanvasMap.prototype._observePerf=function(){
+    if(!PERF||typeof PerformanceObserver==='undefined')return;
+    var self=this,types=[];
+    try{types=PerformanceObserver.supportedEntryTypes||[];}catch(e){}
+    try{
+      new PerformanceObserver(function(list){
+        list.getEntries().forEach(function(e){
+          if(e.duration<50)return;
+          var s=e.startTime,end=s+e.duration;
+          perfLog('LONGTASK dur='+ms(e.duration)+' phase='+self._perfPhase()+' ops='+perfOpsDuring(s,end)+
+            ' zoom='+self.zoom.toFixed(2)+
+            ' tileReq='+self._tileReq+' tileDone='+self._tileDone+' pending='+Object.keys(self.pending).length+
+            ' decodeJobs='+Object.keys(tileDecodeJobs).length+' queue='+self._queue.length+
+            ' draws='+self._pDraws+' glides='+self._pGlides);
+        });
+      }).observe({entryTypes:['longtask']});
+    }catch(e){}
+    try{
+      if(types.indexOf('long-animation-frame')<0)return;
+      new PerformanceObserver(function(list){
+        list.getEntries().forEach(function(e){
+          if(e.duration<50)return;
+          var scripts=e.scripts||[],top=null;
+          for(var i=0;i<scripts.length;i++)if(!top||(scripts[i].duration||0)>(top.duration||0))top=scripts[i];
+          var src='';
+          if(top){
+            var u=String(top.sourceURL||'').split('/').pop();
+            src=' fn='+(top.sourceFunctionName||top.invoker||'?')+' at='+u+':'+(top.sourceCharPosition||0)+
+              ' scriptMs='+ms(top.duration||0)+(top.forcedStyleAndLayoutDuration?' forcedStyleMs='+ms(top.forcedStyleAndLayoutDuration):'');
+          }
+          var end=e.startTime+e.duration;
+          var renderMs=e.renderStart?Math.max(0,end-e.renderStart):0;
+          var styleMs=e.styleAndLayoutStart?Math.max(0,end-e.styleAndLayoutStart):0;
+          perfLog('LOAF dur='+ms(e.duration)+' render='+ms(renderMs)+' styleLayout='+ms(styleMs)+' block='+ms(e.blockingDuration||0)+
+            ' phase='+self._perfPhase()+' ops='+perfOpsDuring(e.startTime,end)+' zoom='+self.zoom.toFixed(2)+src);
+        });
+      }).observe({type:'long-animation-frame',buffered:false});
+    }catch(e){}
+  };
+  CanvasMap.prototype._perfPhase=function(){
+    if(this._benchRunning)return 'bench';
+    if(this._pinching)return 'pinch';
+    if(this._inertia)return 'inertia';
+    if(this._interacting)return 'drag';
+    if(this.frame)return 'draw';
+    if(this._job||this._queue.length)return 'tile';
+    if(this._tileRedrawTimer)return 'tilewait';
+    return 'idle';
+  };
+  CanvasMap.prototype._rangeBench=function(){
+    var self=this;
+    if(self._rangeBenched)return;
+    if(self._interacting||self._inertia||self.frame||self._benchRunning){setTimeout(function(){self._rangeBench();},500);return;}
+    self._rangeBenched=true;self._rangeBenchActive=true;
+    var url=new URL('./data/pmtiles/tunis.pmtiles',location.href).href;
+    var offsets=[0,2*1024*1024,4*1024*1024,8*1024*1024],len=65536,i=0,parts=[];
+    function next(){
+      if(i>=offsets.length){self._rangeBenchActive=false;perfLog('RANGEBENCH '+parts.join(' '));return;}
+      var off=offsets[i++],t0=performance.now();
+      fetch(url,{cache:'no-store',headers:{Range:'bytes='+off+'-'+(off+len-1)}}).then(function(r){
+        var status=r.status,cr=r.headers.get('Content-Range')||'',cl=r.headers.get('Content-Length')||'';
+        return r.arrayBuffer().then(function(b){
+          var took=performance.now()-t0;
+          if(off===0)perfLog('RANGEBENCH meta status='+status+' contentRange='+cr+' contentLength='+cl+' decomp='+(typeof DecompressionStream!=='undefined'?'stream':'sync'));
+          parts.push('off'+(off/(1024*1024))+'M='+ms(took)+'ms('+b.byteLength+'B)');
+          next();
+        });
+      }).catch(function(e){
+        parts.push('off'+(off/(1024*1024))+'M=ERR('+(e&&e.message)+')');
+        next();
+      });
+    }
+    next();
+  };
   // Measures real frame gaps during a gesture. This also catches GPU/raster
   // stalls that the JavaScript timings inside draw() cannot see.
+  // Once, when idle: compare empty frames, moving the map layer, and alternate
+  // presentation strategies. No map drawing happens during phases, so a slow
+  // result points at the device's compositor / canvas upload path.
+  CanvasMap.prototype._bench=function(delay){
+    var self=this;
+    setTimeout(function(){
+      if(self._interacting||self._inertia||self.frame||self._tileRedrawTimer||self._rangeBenchActive){self._bench(1500);return;}
+      var view=self._view,m=self._viewMargin||0,vw=self._vw||self.w,vh=self._vh||self.h,w=self.w,h=self.h,dpr=self.dpr||1;
+      var startDrawn=self._drawn;
+      var phases=[['idle',15],['moving',15],['noWillChange',10],['leftTop',10],['pinch',10],['smallLayer',10],['blit',10]];
+      var pi=0,idleLine='',snap=null;
+      self._benchRunning=true;
+      function restore(){
+        var rm=self._viewMargin||0,rvw=self._vw||self.w,rvh=self._vh||self.h,rdpr=self.dpr||1;
+        view.style.transform='translate3d(0px,0px,0)';
+        view.style.willChange='transform';
+        view.style.left=-rm+'px';view.style.top=-rm+'px';
+        view.style.width=rvw+'px';view.style.height=rvh+'px';
+        if(self._vctx)self._vctx.setTransform(rdpr,0,0,rdpr,rm*rdpr,rm*rdpr);
+      }
+      function setup(name){
+        restore();
+        if(name==='leftTop'||name==='blit')view.style.transform='none';
+        if(name==='noWillChange'||name==='leftTop'||name==='blit')view.style.willChange='auto';
+        if(name==='smallLayer'){view.style.width=w+'px';view.style.height=h+'px';view.style.left='0px';view.style.top='0px';}
+        else if(name==='blit'){
+          try{
+            var bw=Math.max(1,Math.round(w*dpr)),bh=Math.max(1,Math.round(h*dpr));
+            snap=document.createElement('canvas');snap.width=bw;snap.height=bh;
+            snap.getContext('2d').drawImage(view,Math.round(m*dpr),Math.round(m*dpr),bw,bh,0,0,bw,bh);
+          }catch(e){snap=null;}
+        }
+      }
+      function apply(name,i){
+        if(name==='moving'||name==='noWillChange'||name==='smallLayer'){
+          view.style.transform='translate3d('+(i%2)+'px,0px,0)';
+        }else if(name==='leftTop'){
+          view.style.left=(-m+(i%2))+'px';view.style.top=-m+'px';
+        }else if(name==='pinch'){
+          view.style.transform='translate3d(0px,0px,0) rotate('+(i%2?0.4:-0.4)+'deg) scale('+(i%2?1.02:1)+')';
+        }else if(name==='blit'&&snap){
+          var ctx=self._vctx;
+          if(ctx){ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(snap,i%2,0);}
+        }
+      }
+      function abort(){
+        self._benchRunning=false;snap=null;
+        restore();
+        self.render('bench-restore');
+        self._bench(1500);
+      }
+      function runPhase(name,n){
+        setup(name);
+        var count=0,t0=0,warm=false;
+        function frame(t){
+          if(self._interacting||self._inertia||self._drawn!==startDrawn){abort();return;}
+          if(!warm){
+            // One warm-up frame lets style/layout settle after the phase switch.
+            warm=true;apply(name,0);
+            requestAnimationFrame(frame);
+            return;
+          }
+          if(count===0)t0=t;
+          if(count<n)apply(name,count+1);
+          count++;
+          if(count>n){
+            var label=(name==='idle'?'idleFrame':name==='moving'?'movingMapFrame':name)+'='+ms((t-t0)/n)+'ms';
+            if(name==='idle'){idleLine=label;}
+            else if(name==='moving'){perfLog('BENCH '+idleLine+' '+label);}
+            else{perfLog('BENCH2 '+label);}
+            pi++;
+            if(pi>=phases.length){
+              self._benchRunning=false;snap=null;
+              restore();
+              self.render('bench-restore');
+              return;
+            }
+            runPhase(phases[pi][0],phases[pi][1]);
+            return;
+          }
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      }
+      runPhase(phases[0][0],phases[0][1]);
+    },delay===undefined?8000:delay);
+  };
   CanvasMap.prototype._watch=function(kind){
     this._watchUntil=performance.now()+300;
     if(!PERF||this._watching)return;
     this._watching=true;
     var self=this,start=performance.now(),prev=start,frames=0,janks=0,worst=0;
-    this._pGlides=0;this._pDraws=0;
+    this._pGlides=0;this._pDraws=0;this._pMaxDecodeQ=0;
+    var req0=this._tileReq,done0=this._tileDone,stale0=this._tileStale;
     function tick(){
       var t=performance.now(),gap=t-prev;prev=t;frames++;
+      var dq=Object.keys(tileDecodeJobs).length;if(dq>self._pMaxDecodeQ)self._pMaxDecodeQ=dq;
       if(gap>worst)worst=gap;
       if(gap>JANK_MS){janks++;perfStat('jankGap',gap);perfLog('JANK gap='+ms(gap)+'ms during='+kind+' zoom='+self.zoom.toFixed(2));}
       if(self._interacting||self._inertia||t<self._watchUntil){requestAnimationFrame(tick);return;}
       self._watching=false;
-      perfLog('GESTURE '+kind+' fps='+ms(frames*1000/Math.max(1,t-start))+' jankFrames='+janks+'/'+frames+' worstGap='+ms(worst)+'ms fullRedraws='+self._pDraws+' cheapGlides='+self._pGlides);
+      perfLog('GESTURE '+kind+' fps='+ms(frames*1000/Math.max(1,t-start))+' jankFrames='+janks+'/'+frames+' worstGap='+ms(worst)+'ms fullRedraws='+self._pDraws+' cheapGlides='+self._pGlides+
+        ' tileReq='+(self._tileReq-req0)+' tileDone='+(self._tileDone-done0)+' tileStale='+(self._tileStale-stale0)+
+        ' maxDecodeQ='+self._pMaxDecodeQ+' pending='+Object.keys(self.pending).length);
     }
     requestAnimationFrame(tick);
   };
@@ -894,58 +1417,121 @@
     if(idx>=0){if(idx!==order.length-1){order.splice(idx,1);order.push(key);}}
     else order.push(key);
   };
-  CanvasMap.prototype.tile=function(z,x,y){
-    var self=this,key='v'+z+'/'+x+'/'+y;
+  CanvasMap.prototype.tile=function(z,x,y,priority){
+    var key='v'+z+'/'+x+'/'+y;
     if(this.cache[key]!==undefined){
       if(this.cache[key])this._touchLRU(this.tileOrder,key);
       return this.cache[key];
     }
-    if(!this.pending[key]&&this.archive){
-      this.pending[key]=true;
-      var asked=performance.now();
-      this.archive.getZxy(z,x,y).then(function(t){
-        if(!t){self.cache[key]=false;delete self.pending[key];return;}
-        var got=performance.now();
-        decodeTileAsync(t.data,function(decoded,decodeMs,workerUsed,decodeError){
-          var decodeDeliveryMs=performance.now()-got;
-          perfStat('tileFetch',got-asked);
-          perfStat(workerUsed?'tileDecodeWorker':'tileDecodeMain',decodeMs);
-          if(workerUsed)perfStat('tileDecodeDelivery',decodeDeliveryMs);
-          if(decodeError){
-            console.warn('[Atlas Canvas] tile decode '+key+': '+decodeError.message);
-            self.cache[key]=false;delete self.pending[key];return;
-          }
-          self.cache[key]=decoded;
-          if(decodeMs>SLOW_DRAW_MS)perfLog('SLOWDECODE '+key+' decode='+ms(decodeMs)+'ms thread='+(workerUsed?'worker':'main')+' size='+Math.round(t.data.byteLength/1024)+'KB');
-          self._touchLRU(self.tileOrder,key);
-          delete self.pending[key];
-          if(DEBUG)console.log('[canvas] decoded tile',key,workerUsed?'(worker)':'(main)');
-          // Don't interrupt a live gesture with a full geometry rebuild. The
-          // visible buffer remains a coherent snapshot until the gesture ends.
-          if(self._interacting||self._inertia){
-            self._tilesPendingRedraw=true;
-          }else{
-            // A newly decoded tile may occupy pixels inside the old pan buffer,
-            // not just an exposed edge, so rebuild the base buffer once.
-            self._glide.valid=false;
-            self._panState.valid=false;
-            self.render('tile-loaded');
-          }
-          while(self.tileOrder.length>MAX_DECODED_TILES){
-            var oldKey=self.tileOrder.shift();
-            delete self.cache[oldKey];
-            delete self.pending[oldKey];
-            if(self.tileBitmaps[oldKey]){
-              delete self.tileBitmaps[oldKey];
-              var bi=self.tileBitmapOrder.indexOf(oldKey);
-              if(bi>=0)self.tileBitmapOrder.splice(bi,1);
-            }
-            delete self._symCache[oldKey];
-          }
-        });
-      }).catch(function(e){delete self.pending[key];console.warn('[Atlas Canvas] '+e.message);});
+    if(this.archive){
+      var queued=this.pending[key];
+      if(queued){
+        if(queued.state==='queued'&&priority!==undefined)queued.priority=priority;
+      }else{
+        var item={key:key,z:z,x:x,y:y,priority:priority===undefined?Infinity:priority,seq:++this._tileFetchSeq,epoch:this._viewEpoch,state:'queued',queuedAt:performance.now(),asked:0};
+        this.pending[key]=item;
+        this._tileFetchQueue.push(item);
+        this._tileReq++;
+      }
     }
     return null;
+  };
+  CanvasMap.prototype._pumpTileFetches=function(){
+    if(this._tileFetchPumping)return;
+    this._tileFetchPumping=true;
+    try{
+      // Re-sort queued requests after every camera update: closest visible tiles
+      // are fetched first; requests from superseded views are discarded.
+      this._tileFetchQueue.sort(function(a,b){return a.priority-b.priority||a.seq-b.seq;});
+      while(this._tileFetchActive<this._tileFetchLimit&&this._tileFetchQueue.length){
+        var item=this._tileFetchQueue.shift(),key=item.key;
+        if(this.pending[key]!==item)continue;
+        if(this._viewKeys&&!this._viewKeys[key]){
+          delete this.pending[key];this._tileDone++;this._tileStale++;
+          continue;
+        }
+        item.state='fetching';item.asked=performance.now();
+        perfStat('tileQueueWait',item.asked-item.queuedAt);
+        this._tileFetchActive++;
+        var self=this,controller=null;
+        if(typeof AbortController!=='undefined'){
+          try{controller=new AbortController();}catch(e){controller=null;}
+        }
+        item.controller=controller;
+        var signal=controller&&controller.signal;
+        (function(req,requestSignal){
+          var getFn=(typeof self.archive.getZxyRaw==='function')?self.archive.getZxyRaw:self.archive.getZxy;
+          Promise.resolve(getFn.call(self.archive,req.z,req.x,req.y,requestSignal)).then(function(t){
+            var fetchReady=performance.now();
+            perfStat('tileFetch',fetchReady-req.asked);
+            if(!t){
+              self.cache[req.key]=false;
+              if(self.pending[req.key]===req)delete self.pending[req.key];
+              self._tileDone++;self._tileFetchActive--;
+              if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
+              self._pumpTileFetches();return;
+            }
+            var rawSize=t.data&&t.data.byteLength||0;
+            req.state='decoding';
+            var got=performance.now();
+            decodeTileAsync(t.data,t.compression,function(decoded,decodeMs,workerUsed,decodeError){
+              var decodeDeliveryMs=performance.now()-got;
+              perfStat(workerUsed?'tileDecodeWorker':'tileDecodeMain',decodeMs);
+              if(workerUsed)perfStat('tileDecodeDelivery',decodeDeliveryMs);
+              self._tileDone++;
+              if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
+              if(decodeError){
+                console.warn('[Atlas Canvas] tile decode '+req.key+': '+decodeError.message);
+                self.cache[req.key]=false;
+                if(self.pending[req.key]===req)delete self.pending[req.key];
+                self._tileFetchActive--;
+                self._pumpTileFetches();return;
+              }
+              self.cache[req.key]=decoded;
+              if(decodeMs>SLOW_DRAW_MS)perfLog('SLOWDECODE '+req.key+' decode='+ms(decodeMs)+'ms thread='+(workerUsed?'worker':'main-fallback')+' size='+Math.round(rawSize/1024)+'KB');
+              self._touchLRU(self.tileOrder,req.key);
+              if(self.pending[req.key]===req)delete self.pending[req.key];
+              self._tileFetchActive--;
+              self._tilesPendingRedraw=true;
+              self._scheduleTileRedraw();
+              while(self.tileOrder.length>MAX_DECODED_TILES){
+                var oldKey=self.tileOrder.shift();
+                delete self.cache[oldKey];
+                // Do not delete an active/queued request record; its completion
+                // owns that record and will release its concurrency slot.
+                if(self.tileBitmaps[oldKey]){
+                  delete self.tileBitmaps[oldKey];
+                  var bi=self.tileBitmapOrder.indexOf(oldKey);
+                  if(bi>=0)self.tileBitmapOrder.splice(bi,1);
+                }
+                delete self._symCache[oldKey];
+              }
+              self._pumpTileFetches();
+            },self.archive);
+            var dq=Object.keys(tileDecodeJobs).length;
+            if(dq>self._pMaxDecodeQ)self._pMaxDecodeQ=dq;
+          },function(e){
+            if(self.pending[req.key]===req)delete self.pending[req.key];
+            self._tileDone++;self._tileFetchActive--;
+            if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
+            if(!(e&&e.name==='AbortError'))console.warn('[Atlas Canvas] '+(e&&e.message||e));
+            self._pumpTileFetches();
+          });
+        })(item,signal);
+      }
+    }finally{
+      this._tileFetchPumping=false;
+    }
+  };
+  CanvasMap.prototype._scheduleTileRedraw=function(){
+    var self=this;
+    if(this._tileRedrawTimer)return;
+    this._tileRedrawTimer=setTimeout(function(){
+      self._tileRedrawTimer=0;
+      // During a gesture the flag stays set, and the gesture end redraws.
+      if(self._interacting||self._inertia)return;
+      if(self._flushPendingTileRedraw())self.render('tile-loaded');
+    },TILE_REDRAW_BATCH_MS);
   };
   CanvasMap.prototype._flushPendingTileRedraw=function(){
     if(!this._tilesPendingRedraw)return false;
@@ -1036,9 +1622,11 @@
     lctx.lineJoin='round';
     lctx.miterLimit=2;
     var ax=w/2,ay=h/2;
-    lctx.strokeStyle=haloColor;
-    lctx.lineWidth=haloWidth;
-    lctx.strokeText(text,ax,ay);
+    if(haloWidth>0){
+      lctx.strokeStyle=haloColor;
+      lctx.lineWidth=haloWidth;
+      lctx.strokeText(text,ax,ay);
+    }
     lctx.fillStyle=textColor;
     lctx.fillText(text,ax,ay);
     var entry={canvas:cv,w:w,h:h,anchorX:ax,anchorY:ay};
@@ -1049,13 +1637,19 @@
     }
     return entry;
   };
-  CanvasMap.prototype._drawVectorGeomLayerSet=function(targetCtx,data,z,paintZoom,size,clipMinX,clipMinY,clipMaxX,clipMaxY,usePathCache){
+  CanvasMap.prototype._drawVectorGeomLayerSet=function(targetCtx,data,z,paintZoom,size,clipMinX,clipMinY,clipMaxX,clipMaxY,usePathCache,job){
     var geomLayers=this._omtGeomLayers;
     var i,j,l,fs,f,p,color,shape,opacity,lineWidth,dash,hadDash;
     var doCull=clipMinX!==undefined;
     var lastStroke='',lastFill='',lastLW=-1,lastAlpha=1;
+    // Paths are cached in a fixed 256-unit tile space; scale them to the
+    // current tile size here so zooming reuses the same Path2D objects.
+    var geomScale=size/256;
+    targetCtx.save();
+    targetCtx.scale(geomScale,geomScale);
     targetCtx.lineJoin='round';targetCtx.lineCap='round';
-    for(i=0;i<geomLayers.length;i++){
+    var done=0;
+    for(i=job?job.i:0;i<geomLayers.length;i++){
       l=geomLayers[i];
       if(!this.layerVisibleAt(l,paintZoom))continue;
       fs=data[l['source-layer']];
@@ -1072,7 +1666,15 @@
       var constDash=Array.isArray(dashSpec)?dashSpec:null;
       var hasStopsDash=dashSpec&&!Array.isArray(dashSpec)&&dashSpec.stops;
       var minFeatPad=isLine?20:4;
-      for(j=0;j<fs.length;j++){
+      for(j=job&&i===job.i?job.j:0;j<fs.length;j++){
+        // Check at feature granularity. The prior 16-feature polling interval
+        // could overshoot the nominal 10ms budget by hundreds of milliseconds.
+        if(job&&done>0&&performance.now()>=job.deadline){
+          job.i=i;job.j=j;
+          targetCtx.restore();
+          return false;
+        }
+        done++;
         f=fs[j];
         if((isFill&&f.type!==3)||(isLine&&f.type===1)||(isCircle&&f.type!==1))continue;
         if(doCull){
@@ -1088,15 +1690,16 @@
         opacity=opIsConst?opSpec:expr(opSpec,f.properties,paintZoom,f.type);
         if(opacity===0)continue;
         var effAlpha=(opacity===undefined||opacity===1)?1:opacity;
-        shape=(usePathCache&&!isCircle)?cachedMvtPath(f,size,isFill):null;
+        shape=(usePathCache&&!isCircle)?cachedMvtPath(f,isFill):null;
         if(!shape){
           targetCtx.beginPath();
-          var invExt=size/f.extent;
+          var invExt=256/f.extent;
+          var circleR=isCircle?2/geomScale:0;
           for(var pi=0;pi<f.paths.length;pi++){
             var path=f.paths[pi];
             for(var ki=0;ki<path.length;ki++){
               var pt=path[ki],px=pt[0]*invExt,py=pt[1]*invExt;
-              if(isCircle){targetCtx.moveTo(px+2,py);targetCtx.arc(px,py,2,0,Math.PI*2);}
+              if(isCircle){targetCtx.moveTo(px+circleR,py);targetCtx.arc(px,py,circleR,0,Math.PI*2);}
               else if(!ki)targetCtx.moveTo(px,py);
               else targetCtx.lineTo(px,py);
             }
@@ -1107,13 +1710,14 @@
         if(isLine){
           lineWidth=Number(lwIsConst?lwSpec:expr(lwSpec,f.properties,paintZoom,f.type))||1;
           if(isDetailStreet&&lineWidth<1)lineWidth=1;
+          var userLW=lineWidth/geomScale;
           if(lastStroke!==color){targetCtx.strokeStyle=color;lastStroke=color;}
-          if(lastLW!==lineWidth){targetCtx.lineWidth=lineWidth;lastLW=lineWidth;}
+          if(lastLW!==lineWidth){targetCtx.lineWidth=userLW;lastLW=lineWidth;}
           dash=constDash||(hasStopsDash?expr(dashSpec,f.properties,paintZoom,f.type):null);
           hadDash=Array.isArray(dash);
           if(hadDash){
             var scaledDash=[];
-            for(var di=0;di<dash.length;di++)scaledDash.push(Number(dash[di])*lineWidth);
+            for(var di=0;di<dash.length;di++)scaledDash.push(Number(dash[di])*userLW);
             targetCtx.setLineDash(scaledDash);
           }
           if(shape)targetCtx.stroke(shape);else targetCtx.stroke();
@@ -1125,6 +1729,8 @@
       }
     }
     if(lastAlpha!==1)targetCtx.globalAlpha=1;
+    targetCtx.restore();
+    return true;
   };
   CanvasMap.prototype._evictTileBitmaps=function(){
     var totalPx=0,i;
@@ -1142,28 +1748,53 @@
       delete this.tileBitmaps[evictKey];
     }
   };
-  CanvasMap.prototype._buildTileBitmap=function(key,data,z,zoomKey,size,reuseEntry){
-    var buildStart=performance.now();
-    this._syncLayerLists();
-    var bmW=Math.max(1,Math.round(size*(this.dpr||1)));
-    var bmCanvas=(reuseEntry&&reuseEntry.canvas)||document.createElement('canvas');
-    if(bmCanvas.width!==bmW||bmCanvas.height!==bmW){bmCanvas.width=bmW;bmCanvas.height=bmW;}
-    var bctx=reuseEntry&&reuseEntry.ctx;
-    if(!bctx){
-      try { bctx=bmCanvas.getContext('2d',{alpha:false})||bmCanvas.getContext('2d'); }
-      catch(e) { bctx=bmCanvas.getContext('2d'); }
-    }
-    bctx.setTransform(bmW/size,0,0,bmW/size,0,0);
-    bctx.fillStyle=this._bgColor;
-    bctx.fillRect(0,0,size,size);
-    this._drawVectorGeomLayerSet(bctx,data,z,zoomKey,size,undefined,undefined,undefined,undefined,true);
-    this._pBuilds++;this._pBuildMs+=performance.now()-buildStart;
-    var symbols=this._getTileSymbols(key,data,z,zoomKey);
-    var entry={canvas:bmCanvas,ctx:bctx,styleVersion:this._styleVersion,zoomKey:zoomKey,size:size,px:bmW*bmW,symbols:symbols,frame:this._frameId};
-    this.tileBitmaps[key]=entry;
-    this._touchLRU(this.tileBitmapOrder,key);
-    this._evictTileBitmaps();
-    return entry;
+  // Builds queued tile images in one bounded slice per animation frame.
+  // A frame can yield after any completed feature; the partial tile remains off-screen.
+  CanvasMap.prototype._pumpTiles=function(){
+    var self=this;
+    if(this._pumpTimer||(!this._queue.length&&!this._job))return;
+    this._pumpTimer=requestAnimationFrame(function(){
+      self._pumpTimer=0;
+      if(self._interacting||self._inertia||self._pinching){self._tilesPendingRedraw=true;return;}
+      var start=performance.now(),deadline=start+TILE_SLICE_MS,job=self._job;
+      if(job&&!self._queue.some(function(q){return q.key===job.key&&q.zoomKey===job.zoomKey&&job.styleVersion===self._styleVersion;}))job=null;
+      if(!job){
+        var next=self._queue[0];
+        if(next){
+          var bmW=Math.max(1,Math.round(next.size*(self.dpr||1)));
+          var cv=document.createElement('canvas');cv.width=bmW;cv.height=bmW;
+          var cx=cv.getContext('2d',{alpha:false})||cv.getContext('2d');
+          cx.setTransform(bmW/next.size,0,0,bmW/next.size,0,0);
+          cx.fillStyle=self._bgColor;cx.fillRect(0,0,next.size,next.size);
+          job={key:next.key,zoomKey:next.zoomKey,z:next.z,size:next.size,data:next.data,canvas:cv,ctx:cx,px:bmW*bmW,styleVersion:self._styleVersion,i:0,j:0,spent:0,slices:0,worst:0,priority:next.priority};
+        }
+      }
+      self._job=job;
+      if(job){
+        self._syncLayerLists();
+        job.deadline=deadline;
+        var finished=self._drawVectorGeomLayerSet(job.ctx,job.data,job.z,job.zoomKey,job.size,undefined,undefined,undefined,undefined,true,job);
+        var took=performance.now()-start;
+        job.spent+=took;job.slices++;job.worst=Math.max(job.worst,took);
+        perfStat('tileSlice',took);
+        if(finished){
+          var symbols=self._getTileSymbols(job.key,job.data,job.z,job.zoomKey);
+          self.tileBitmaps[job.key]={canvas:job.canvas,ctx:job.ctx,styleVersion:job.styleVersion,zoomKey:job.zoomKey,size:job.size,px:job.px,symbols:symbols,frame:self._frameId};
+          self._touchLRU(self.tileBitmapOrder,job.key);
+          self._evictTileBitmaps();
+          if(job.spent>50)perfLog('TILEBUILD '+job.key+' total='+ms(job.spent)+'ms slices='+job.slices+' worstSlice='+ms(job.worst)+'ms');
+          self._queue=self._queue.filter(function(q){return q.key!==job.key;});
+          self._job=null;self._unshown++;
+        }
+      }
+      if(self._unshown&&(!self._queue.length||performance.now()-self._shownAt>TILE_PRESENT_MS)){
+        self._unshown=0;self._shownAt=performance.now();
+        self._glide.valid=false;
+        self.render('tiles-ready');
+      }
+      perfSpan('tileSlice',start,performance.now());
+      if(self._queue.length||self._job)self._pumpTiles();
+    });
   };
   CanvasMap.prototype._ensurePanCanvas=function(w,h,dpr){
     var pw=Math.max(1,Math.round(w*dpr)),ph=Math.max(1,Math.round(h*dpr));
@@ -1365,35 +1996,21 @@
     }
 
     var placeLabelPositions=Object.create(null),placeLabelCell=32;
-    var offlinePlaceLabelPositions=[],offlinePlaceGrid=Object.create(null),offlinePlaceCell=28,offlinePlaceCellSq=offlinePlaceCell*offlinePlaceCell;
+    var offlinePlaceLabelPositions=[],offlinePlaceCell=28;
+    var offlinePlaceIdx=null;
     if(zoom>=this.placeLabelMinZoom){
+      // Reuse the same spatial index that draws places-labels instead of
+      // rebuilding a second world grid synchronously on the first high-zoom frame.
       var offlinePlaceSource=this.sources['places-labels'];
-      var offlinePlaceFeatures=offlinePlaceSource&&offlinePlaceSource.data&&offlinePlaceSource.data.features||[];
-      if(offlinePlaceFeatures.length){
-        var offlineBounds=this.getBounds(),offlineMargin=0.002;
-        var minW=offlineBounds.w-offlineMargin,maxE=offlineBounds.e+offlineMargin;
-        var minS=offlineBounds.s-offlineMargin,maxN=offlineBounds.n+offlineMargin;
-        for(var opi=0;opi<offlinePlaceFeatures.length;opi++){
-          var offlineGeometry=offlinePlaceFeatures[opi].geometry;
-          if(offlineGeometry&&offlineGeometry.type==='Point'){
-            var offlineCoord=offlineGeometry.coordinates;
-            if(offlineCoord[0]<minW||offlineCoord[0]>maxE||offlineCoord[1]<minS||offlineCoord[1]>maxN)continue;
-            var offlinePoint=projWorld(worldPtFor(offlineCoord,worldN)),offlineGX=Math.floor(offlinePoint.x/offlinePlaceCell),offlineGY=Math.floor(offlinePoint.y/offlinePlaceCell);
-            (offlinePlaceGrid[offlineGX+'|'+offlineGY]||(offlinePlaceGrid[offlineGX+'|'+offlineGY]=[])).push(offlinePoint);
-          }
-        }
-      }
+      var offlineIdxCandidate=ensureGeoPointIndex(offlinePlaceSource);
+      if(offlineIdxCandidate&&offlineIdxCandidate.complete)offlinePlaceIdx=offlineIdxCandidate;
     }
     function isNearOfflinePlace(x,y){
-      var gx=Math.floor(x/offlinePlaceCell),gy=Math.floor(y/offlinePlaceCell);
-      for(var ox=-1;ox<=1;ox++)for(var oy=-1;oy<=1;oy++){
-        var nearby=offlinePlaceGrid[(gx+ox)+'|'+(gy+oy)];
-        if(nearby)for(var i=0;i<nearby.length;i++){
-          var dx=nearby[i].x-x,dy=nearby[i].y-y;
-          if(dx*dx+dy*dy<offlinePlaceCellSq)return true;
-        }
-      }
-      return false;
+      if(!offlinePlaceIdx)return false;
+      // Rotate the screen point back, then compare in normalized-world cells.
+      var sx=x-halfW,sy=y-halfH;
+      var qx=(centerW.x+sx*bco+sy*bsi)/worldN,qy=(centerW.y-sx*bsi+sy*bco)/worldN;
+      return geoIndexNear(offlinePlaceIdx,qx,qy,offlinePlaceCell/worldN);
     }
     function isOverlappingOfflinePlaceLabel(x,y){
       for(var i=0;i<offlinePlaceLabelPositions.length;i++){
@@ -1457,16 +2074,22 @@
       ctx.fillStyle=this._bgColor;
       ctx.fillRect(minVX,minVY,vw,vh);
     }
-    var tiles=[],tileCount=Math.pow(2,z),staleRebuilds=0,needsRefinement=false;
+    var tiles=[],tileCount=Math.pow(2,z),staleRebuilds=0,needsRefinement=false,heldSharpen=false,wanted=[],viewKeys=Object.create(null);
+    var canRasterizeTiles=!this._interacting&&!this._inertia&&!this._pinching;
     var xStart=Math.floor((left-margin/scale)/256),xEnd=Math.floor((left+(w+margin)/scale)/256);
     var yStart=Math.floor((top-margin/scale)/256),yEnd=Math.floor((top+(h+margin)/scale)/256);
     var tileKeys=useDirectVector?[]:null;
     var t0=performance.now(),pMissing=0;
+    this._viewKeys=viewKeys;this._viewEpoch++;
     for(var tx=xStart;tx<=xEnd;tx++)
       for(var ty=yStart;ty<=yEnd;ty++){
         if(tx<0||ty<0||tx>=tileCount||ty>=tileCount)continue;
         var key='v'+z+'/'+tx+'/'+ty;
-        var tile=this.tile(z,tx,ty);
+        viewKeys[key]=1;
+        var tileScreenX=(tx*256-left+128)*scale-halfW;
+        var tileScreenY=(ty*256-top+128)*scale-halfH;
+        var tilePriority=tileScreenX*tileScreenX+tileScreenY*tileScreenY;
+        var tile=this.tile(z,tx,ty,tilePriority);
         if(!tile){if(tile===null)pMissing++;continue;}
         if(useDirectVector){
           tileKeys.push(key);
@@ -1474,20 +2097,19 @@
         } else {
           var bm=this.tileBitmaps[key];
           var stale=!bm||bm.styleVersion!==this._styleVersion||bm.zoomKey!==zoomKey;
-          if(!bm||bm.styleVersion!==this._styleVersion){
-            if(DEBUG)console.log('[canvas] rebuilding tile bitmap for',key);
-            bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
-          } else if(stale){
-            if(!this._pinching&&staleRebuilds<MAX_STALE_REBUILDS_PER_FRAME){
-              if(DEBUG)console.log('[canvas] stale rebuild tile bitmap',key);
-              bm=this._buildTileBitmap(key,tile,z,zoomKey,size,bm);
-              staleRebuilds++;
-            } else {
-              needsRefinement=true;
-            }
+          if(stale){
+            // Missing and stale tiles share one strict per-frame raster budget.
+            // During touch/inertia, keep the last cached bitmap as a temporary
+            // scaled stand-in and postpone all expensive rasterization until idle.
+            if(bm&&bm.styleVersion===this._styleVersion&&performance.now()-this._touchEnded<SHARPEN_AFTER_TOUCH_MS)heldSharpen=true;
+            else if(canRasterizeTiles)wanted.push({key:key,zoomKey:zoomKey,z:z,size:size,data:tile,priority:tilePriority});
+            else needsRefinement=true;
           } else {
             this._touchLRU(this.tileBitmapOrder,key);
           }
+          // A bitmap from an older zoom is safe as a temporary visual preview.
+          // A missing or old-style bitmap is not: leave that tile as background.
+          if(!bm||bm.styleVersion!==this._styleVersion)continue;
           bm.frame=this._frameId;
           tiles.push({bm:bm,symbols:bm.symbols,x:(tx*256-left)*scale,y:(ty*256-top)*scale});
         }
@@ -1566,18 +2188,53 @@
     var pLabels=performance.now();
 
     // 3. Draw GeoJSON overlays (routes, arrows, dynamic markers/labels).
-    var routeLineMs=0,routeArrowMs=0;
+    // Indexed point sources only return features in the padded viewport.
+    var routeLineMs=0,routeArrowMs=0,overlayPoints=0;
+    var geoQueryCache=Object.create(null);
+    var geoPad=64;
+    var gq0x=minVX-geoPad,gq0y=minVY-geoPad,gq1x=maxVX+geoPad,gq1y=maxVY+geoPad;
+    var gCorners=[[gq0x,gq0y],[gq1x,gq0y],[gq1x,gq1y],[gq0x,gq1y]];
+    var gnx0=Infinity,gny0=Infinity,gnx1=-Infinity,gny1=-Infinity;
+    for(var gci=0;gci<4;gci++){
+      var gcdx=gCorners[gci][0]-halfW,gcdy=gCorners[gci][1]-halfH;
+      var gnx=(centerW.x+gcdx*bco+gcdy*bsi)/worldN;
+      var gny=(centerW.y-gcdx*bsi+gcdy*bco)/worldN;
+      if(gnx<gnx0)gnx0=gnx;if(gnx>gnx1)gnx1=gnx;
+      if(gny<gny0)gny0=gny;if(gny>gny1)gny1=gny;
+    }
     var geoLayers=this._geoLayers;
     for(var gi=0;gi<geoLayers.length;gi++){
       var l=geoLayers[gi];
       var s=self.sources[l.source];
       if(!s||s.type!=='geojson'||!s.data||!self.layerVisible(l))continue;
-      var features=s.data.type==='FeatureCollection'?s.data.features:[s.data];
+      var geoIdx=ensureGeoPointIndex(s);
+      var features=null,candidates=null;
+      if(geoIdx&&geoIdx.complete){
+        var qc=geoQueryCache[l.source];
+        if(!qc)qc=geoQueryCache[l.source]=queryGeoPointIndex(geoIdx,gnx0,gny0,gnx1,gny1);
+        candidates=qc;
+      }else{
+        features=featureArrayOf(s.data)||[];
+      }
+      var list=candidates||features;
       var p=l.paint||{},layout=l.layout||{};
-      for(var fi=0;fi<features.length;fi++){
-        var f=features[fi];
-        if(!f.geometry||l.filter&&!expr(l.filter,f.properties||{},zoom,0))continue;
-        var g=f.geometry,props=f.properties||{},color=expr(p['line-color']||p['circle-color']||p['text-color'],props,zoom,0)||'#2563eb';
+      for(var fi=0;fi<list.length;fi++){
+        var entry=candidates?list[fi]:null;
+        var f=entry?entry.f:list[fi];
+        if(!f||!f.geometry)continue;
+        var g=f.geometry;
+        var pointX,pointY;
+        if(g.type==='Point'){
+          if(entry&&entry.pt){pointX=entry.x*worldN;pointY=entry.y*worldN;}
+          else{var wpt=worldPtFor(g.coordinates,worldN);pointX=wpt[0];pointY=wpt[1];}
+          var pdx=pointX-centerW.x,pdy=pointY-centerW.y;
+          if(hasBearing){pointX=pdx*bco-pdy*bsi+halfW;pointY=pdx*bsi+pdy*bco+halfH;}
+          else{pointX=pdx+halfW;pointY=pdy+halfH;}
+          if(pointX<minVX-50||pointY<minVY-50||pointX>maxVX+50||pointY>maxVY+50)continue;
+          overlayPoints++;
+        }
+        if(l.filter&&!expr(l.filter,f.properties||{},zoom,0))continue;
+        var props=f.properties||{},color=expr(p['line-color']||p['circle-color']||p['text-color'],props,zoom,0)||'#2563eb';
         if(g.type==='LineString'&&l.type==='line'){
           var routeLineStart=performance.now();
           var routePath=cachedRoutePath(g.coordinates,worldN);
@@ -1663,8 +2320,7 @@
           routeArrowMs+=performance.now()-routeArrowStart;
         }
         if(g.type==='Point'&&(l.type==='circle'||l.type==='symbol')){
-          var q=projWorld(worldPtFor(g.coordinates,worldN));
-          if(q.x<minVX-50||q.y<minVY-50||q.x>maxVX+50||q.y>maxVY+50)continue;
+          var q={x:pointX,y:pointY};
           if(q.x>=-50&&q.y>=-50&&q.x<=w+50&&q.y<=h+50)self.hits.push({layer:l.id,point:q,feature:f});
           if(l.type==='circle'){
             var radius=Number(p['circle-radius'])||5;ctx.beginPath();ctx.arc(q.x,q.y,radius,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
@@ -1696,10 +2352,9 @@
               var traceT=getTraceTarget(labelLower);
               if(traceT)traceNamedPlaceLabel(traceT,labelStr,l.id,q.x,q.y,duplicatePlaceLabel?'suppressed':'drawn',props,layout['text-field']);
               if(!duplicatePlaceLabel){
-                if(lastFont!=='11px sans-serif'){ctx.font='11px sans-serif';lastFont='11px sans-serif';}
-                ctx.textAlign='start';
-                if(lastFill!==color){ctx.fillStyle=color;lastFill=color;}
-                ctx.fillText(labelStr,q.x+5,q.y-5);
+                var lbl=self._getLabelSprite(labelStr,11,color,'rgba(0,0,0,0)',0,dpr);
+                // The sprite has 5px of padding before the text.
+                ctx.drawImage(lbl.canvas,q.x,q.y-5-lbl.anchorY,lbl.w,lbl.h);
               }
             }
           }
@@ -1707,15 +2362,35 @@
       }
     }
     var pOverlays=performance.now();
-    for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(function(pt){return projWorld(worldPtFor(pt,worldN));});
-    this._glide.valid=!needsRefinement&&!this._pinching;
+    function markerProj(pt){return projWorld(worldPtFor(pt,worldN));}
+    for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(markerProj);
+    // A partially refined bitmap frame is still a coherent compositor surface.
+    // Keep it pannable; schedule the remaining tile work only after interaction.
+    this._glide.valid=!this._pinching;
     this._glide.zoom=zoom;this._glide.bearing=bearing;this._glide.styleVersion=this._styleVersion;
     this._glide.centerX=centerW.x;this._glide.centerY=centerW.y;this._glide.margin=margin;
     this._glide.dx=0;this._glide.dy=0;
     this._drawn={zoom:zoom,center:{lng:this.center.lng,lat:this.center.lat}};
     this._placeLabelDuplicateReportCount=duplicateReportCount;
     this._khalifaTraceCount=khalifaTraceCount;
-    if(needsRefinement&&!this._pinching)this.render('sharpen-tiles');
+    this._viewKeys=viewKeys;
+    wanted.sort(function(a,b){return a.priority-b.priority;});
+    this._queue=wanted;
+    this._pumpTileFetches();
+    if(wanted.length)this._pumpTiles();
+    if(heldSharpen){
+      var selfH=this;
+      clearTimeout(this._holdTimer);
+      this._holdTimer=setTimeout(function(){selfH.render('sharpen-after-touch');},SHARPEN_AFTER_TOUCH_MS);
+    }
+    if(needsRefinement){
+      if(this._interacting||this._inertia||this._pinching){
+        this._tilesPendingRedraw=true;
+      } else {
+        // One raster task per animation frame: yield to input/compositor between tiles.
+        this.render('sharpen-tiles');
+      }
+    }
     if(PERF){
       var pEnd=performance.now(),total=pEnd-pStart;
       var parts={
@@ -1734,9 +2409,10 @@
       var names=Object.keys(parts),top=names[0];
       names.forEach(function(k){perfStat(k,parts[k]);if(parts[k]>parts[top])top=k;});
       perfStat('drawTotal',total);
+      perfSpan('draw',pStart,pEnd);
       if(total>SLOW_DRAW_MS){
         perfLog('SLOWDRAW total='+ms(total)+'ms WORST='+top+' why='+Object.keys(this._pWhy).join('+')+' mode='+this._pMode+' zoom='+zoom.toFixed(2)+
-          ' tiles='+tiles.length+' missing='+pMissing+' built='+this._pBuilds+' markers='+this.markers.length+' | '+
+          ' tiles='+tiles.length+' missing='+pMissing+' built='+this._pBuilds+' markers='+this.markers.length+' points='+overlayPoints+' | '+
           names.map(function(k){return k+'='+ms(parts[k]);}).join(' '));
       }
       this._pWhy={};
@@ -1774,7 +2450,7 @@
     if(!o.element){this.el.style.cssText='width:20px;height:20px;border:2px solid white;border-radius:50%;background:'+(o.color||'#e33');}
     this.el.style.position='absolute';this.el.style.left='0px';this.el.style.top='0px';
     this.el.style.zIndex=3;this.el.style.willChange='transform';
-    this.anchor=o.anchor||'center';this._lx=NaN;this._ly=NaN;this._la='';this._baseX=NaN;this._baseY=NaN;
+    this.anchor=o.anchor||'center';this._lx=NaN;this._ly=NaN;this._la='';this._lb=NaN;this._baseX=NaN;this._baseY=NaN;
   }
   Marker.prototype.setLngLat=function(p){this.pos=ll(p);this.update();return this;};
   Marker.prototype.getLngLat=function(){return this.pos;};
@@ -1782,19 +2458,19 @@
   Marker.prototype.update=function(projFn){
     if(!this.map||!this.pos)return;
     var p=projFn?projFn(this.pos):this.map.project(this.pos);
-    var x=Math.round(p.x*10)/10,y=Math.round(p.y*10)/10;
+    var x=Math.round(p.x*10)/10,y=Math.round(p.y*10)/10,bearing=this.map.getBearing();
     if(projFn){this._baseX=x;this._baseY=y;}
-    if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
-    this._lx=x;this._ly=y;this._la=this.anchor;
+    if(this._lx===x&&this._ly===y&&this._la===this.anchor&&this._lb===bearing)return;
+    this._lx=x;this._ly=y;this._la=this.anchor;this._lb=bearing;
     var ty=this.anchor==='bottom'?'-100%':'-50%';
     this.el.style.transform=markerTransform(this,x,y,ty);
     if(this.popup&&this.popup.node)this.popup.node.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,-110%)';
   };
   Marker.prototype.shiftBy=function(dx,dy){
     if(!this.map||!this.pos||isNaN(this._baseX)||isNaN(this._baseY))return;
-    var x=this._baseX+dx,y=this._baseY+dy;
-    if(this._lx===x&&this._ly===y&&this._la===this.anchor)return;
-    this._lx=x;this._ly=y;this._la=this.anchor;
+    var x=this._baseX+dx,y=this._baseY+dy,bearing=this.map.getBearing();
+    if(this._lx===x&&this._ly===y&&this._la===this.anchor&&this._lb===bearing)return;
+    this._lx=x;this._ly=y;this._la=this.anchor;this._lb=bearing;
     var ty=this.anchor==='bottom'?'-100%':'-50%';
     this.el.style.transform=markerTransform(this,x,y,ty);
     if(this.popup&&this.popup.node)this.popup.node.style.transform='translate3d('+x+'px,'+y+'px,0) translate(-50%,-110%)';

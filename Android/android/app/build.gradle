@@ -21,6 +21,9 @@ android {
         resConfigs "en", "fr", "ar"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            // PMTiles is read with HTTP byte ranges; keep it uncompressed so
+            // WebView's range skip seeks directly instead of inflating the APK asset.
+            noCompress 'pmtiles'
         }
 
         // ✅ kotlinOptions must be inside android block
