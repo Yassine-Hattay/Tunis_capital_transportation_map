@@ -18,21 +18,52 @@
       var m = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
       var chrome = m ? parseInt(m[1], 10) : 0;
       window.__atlasWebViewVersion = chrome;
-      function showOldChromeBanner() {
+      function showUpdatePrompt() {
         try {
-          var box = document.getElementById('atlas-boot-error');
-          if (!box) {
-            box = document.createElement('div');
-            box.id = 'atlas-boot-error';
-            box.setAttribute('style', 'position:fixed;left:0;right:0;top:0;z-index:2147483647;' +
-              'background:#7f1d1d;color:#fff;font:14px/1.4 sans-serif;padding:10px 12px;text-align:center;');
-            box.onclick = function () { box.style.display = 'none'; };
-            (document.body || document.documentElement).appendChild(box);
+          if (document.getElementById('atlas-update-prompt')) return;
+          var box = document.createElement('div');
+          box.id = 'atlas-update-prompt';
+          box.setAttribute('style', 'position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483647;' +
+            'background:#0f1117;color:#fff;display:flex;flex-direction:column;align-items:center;' +
+            'justify-content:center;font:16px/1.5 sans-serif;text-align:center;padding:24px;');
+          var title = document.createElement('div');
+          title.textContent = 'You need to update Google Chrome';
+          title.setAttribute('style', 'font-size:19px;font-weight:600;margin-bottom:8px;');
+          var sub = document.createElement('div');
+          sub.textContent = 'The app needs a newer Android System WebView to start.';
+          sub.setAttribute('style', 'font-size:14px;opacity:0.75;margin-bottom:20px;');
+          box.appendChild(title);
+          box.appendChild(sub);
+          if (window.AtlasUpdate && typeof window.AtlasUpdate.updateWebView === 'function') {
+            var btn = document.createElement('button');
+            btn.id = 'atlas-update-btn';
+            btn.textContent = 'Update Google Chrome';
+            btn.setAttribute('style', 'background:#4ade80;color:#0f1117;border:0;border-radius:10px;' +
+              'padding:13px 22px;font:600 16px/1 sans-serif;cursor:pointer;');
+            btn.onclick = function () {
+              var note = document.getElementById('atlas-update-note');
+              if (note) note.textContent = '';
+              try { window.AtlasUpdate.updateWebView(); } catch (e) { }
+            };
+            box.appendChild(btn);
+            var note = document.createElement('div');
+            note.id = 'atlas-update-note';
+            note.setAttribute('style', 'font-size:13px;opacity:0.7;margin-top:14px;min-height:18px;');
+            box.appendChild(note);
           }
-          box.style.display = 'block';
-          box.textContent = 'Please update Google Chrome from the Play Store.';
+          (document.body || document.documentElement).appendChild(box);
         } catch (e) { }
       }
+      window.atlasShowUpdatePrompt = showUpdatePrompt;
+      // Native calls this when the Play Store page could not be opened.
+      window.atlasStoreOpenFailed = function () {
+        var note = document.getElementById('atlas-update-note');
+        if (note) note.textContent = 'Could not open the Play Store. Check that the Play Store app is installed.';
+      };
+      // Native calls this when the user comes back from the store: restart once to try again.
+      window.atlasResumeAfterStore = function () {
+        location.reload();
+      };
       function show(text) {
         if (window.__atlasOldWebView) return;
         try {
@@ -64,7 +95,7 @@
       try { new Function('async function a(){await 1}var o={a:1};var p={...o};'); }
       catch (e) {
         window.__atlasOldWebView = true;
-        showOldChromeBanner();
+        showUpdatePrompt();
       }
     })();
   </script>
@@ -612,9 +643,16 @@
     }
 
     #origin-here.active {
-      color: var(--c-accent2);
-      background: rgba(129, 140, 248, .1);
+      color: #ffffff;
+      background: #2563eb;
       font-weight: 600;
+    }
+
+    #origin-here.searching {
+      color: #ffffff;
+      background: #2563eb;
+      font-weight: 600;
+      animation: geolocate-halo-pulse 1.6s ease-out infinite;
     }
 
     .sr-empty {
@@ -806,17 +844,69 @@
       border-radius: 50%;
       animation: geolocate-halo-pulse 1.6s ease-out infinite;
     }
+    #map-controls #btn-recenter.active {
+      background: #2563eb;
+      color: #ffffff;
+    }
+    #btn-recenter {
+      position: fixed;
+      left: 0.75rem;
+      bottom: calc(5rem + env(safe-area-inset-bottom, 0));
+      z-index: 160;
+      display: none;
+      align-items: center;
+      gap: 0.375rem;
+      width: auto;
+      height: 2.5rem;
+      padding: 0 0.875rem;
+      border-radius: 0.75rem;
+      font-size: calc(0.875rem * var(--text-scale));
+      font-weight: 600;
+      background: var(--c-surface);
+      color: var(--c-text);
+      border: 0.09375rem solid var(--c-border);
+      box-shadow: 0 0.25rem 1.5rem rgba(0,0,0,0.1);
+      cursor: pointer;
+    }
+    #btn-recenter.active {
+      background: #2563eb;
+      color: #ffffff;
+      border-color: #2563eb;
+    }
+    #btn-recenter.show {
+      display: inline-flex;
+    }
 
     @media (prefers-reduced-motion: reduce) {
-      #map-controls #btn-geolocate.active {
+      #map-controls #btn-geolocate.active,
+      #origin-here.searching {
         animation: none;
         box-shadow: 0 0 0 .25rem rgba(37, 99, 235, .25);
       }
     }
 
-    #map-controls #btn-compass svg {
-      width: 1.3125rem;
-      height: 1.3125rem;
+    #map-controls #btn-compass {
+      perspective: 5rem;
+    }
+
+    #map-controls .compass-ball {
+      display: block;
+      position: relative;
+      width: 1.65rem;
+      height: 1.65rem;
+      border-radius: 50%;
+      background: radial-gradient(circle at 32% 26%, #ffffff 0%, #e4eaf3 24%, #aeb9cc 58%, #5e687c 100%);
+      box-shadow: inset -0.18rem -0.24rem 0.4rem rgba(0, 0, 0, 0.35),
+        inset 0.1rem 0.12rem 0.25rem rgba(255, 255, 255, 0.55),
+        0 0.1rem 0.25rem rgba(0, 0, 0, 0.3);
+      transform-style: preserve-3d;
+      will-change: transform;
+    }
+
+    #map-controls .compass-ball svg {
+      display: block;
+      width: 100%;
+      height: 100%;
     }
 
     #debug-panel {
@@ -4099,18 +4189,16 @@
   <div id="map"></div>
 
   <div id="map-controls" aria-label="Map controls">
-    <button type="button" class="icon-btn map-control-btn" id="btn-compass" title="Reset map to north"
-      aria-label="Reset map to north">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-        <circle cx="12" cy="12" r="9.2"></circle>
-        <path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2" stroke-linecap="round"></path>
-        <g id="compass-needle">
-          <path d="m12 5.5 2.15 6.5L12 10.8 9.85 12 12 5.5Z" fill="#dc2626" stroke="#dc2626" stroke-linejoin="round">
-          </path>
-          <path d="m12 18.5-2.15-6.5L12 13.2 14.15 12 12 18.5Z" fill="currentColor" stroke="currentColor"
-            stroke-linejoin="round"></path>
-        </g>
-      </svg>
+    <button type="button" class="icon-btn map-control-btn" id="btn-compass" title="Reset view to north and flat"
+      aria-label="Reset view to north and flat">
+      <span class="compass-ball" id="compass-ball" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <g id="compass-needle">
+            <path d="m12 4.2 2.6 7.8L12 10.6 9.4 12 12 4.2Z" fill="#dc2626" stroke="#dc2626" stroke-width="0.6" stroke-linejoin="round"></path>
+            <path d="m12 19.8-2.6-7.8L12 13.4 14.6 12 12 19.8Z" fill="#ffffff" stroke="#475569" stroke-width="0.6" stroke-linejoin="round"></path>
+          </g>
+        </svg>
+      </span>
     </button>
     <button type="button" class="icon-btn map-control-btn" id="btn-zoom-in" title="Zoom in"
       aria-label="Zoom in">+</button>
@@ -4125,6 +4213,14 @@
         <line x1="2" y1="12" x2="6" y2="12"></line>
         <line x1="18" y1="12" x2="22" y2="12"></line>
       </svg>
+    </button>
+    <button type="button" id="btn-recenter" aria-pressed="false">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path>
+      </svg>
+      <span>Re-center</span>
     </button>
   </div>
 
@@ -5083,7 +5179,7 @@
         customize_close: 'Fermer',
         menu: 'Menu',
         cancel_route_action: 'Annuler l\'itinéraire',
-        compass_reset: 'Réinitialiser la boussole',
+        compass_reset: 'Réinitialiser la vue (nord et plat)',
         list_name: 'Nom de la liste',
         cancel: 'Annuler',
         back: 'Retour',
@@ -5174,7 +5270,7 @@
         from_word: 'من',
         origin_placeholder: 'نقطة الانطلاق',
         current_location: 'موقعك الحالي',
-        compass_reset: 'إعادة ضبط اتجاه الخريطة شمالاً',
+        compass_reset: 'إعادة ضبط العرض شمالاً وأفقيًا',
         tap_show: 'اضغط ^ لإظهار المسارات',
         collapsed_walk_step: 'امشِ إلى {place}',
         collapsed_board_step: 'اركب {line} من {station}',
@@ -5343,7 +5439,7 @@
         from_word: 'From',
         origin_placeholder: 'Starting point',
         current_location: 'Your current location',
-        compass_reset: 'Reset map to north',
+        compass_reset: 'Reset view to north and flat',
         tap_show: 'tap ^ to show routes',
         collapsed_walk_step: 'Walk to {place}',
         collapsed_board_step: 'Board {line} at {station}',
@@ -5522,23 +5618,38 @@
       } catch (_) { }
       return CANVAS_RESOLUTION_DEFAULT;
     }
+    // Phones with a large system display size or font size show the page in
+    // fewer CSS pixels (the short side can drop below 360 px). Use smaller
+    // default scales on small screens so the interface fits on first start.
+    function screenDefaultFactor() {
+      const w = window.innerWidth || 360;
+      const h = window.innerHeight || 640;
+      const side = Math.min(w, h);
+      if (side < 320) return 0.85;
+      if (side < 360) return 0.92;
+      if (side < 390) return 0.96;
+      return 1;
+    }
     function normalizeUiPreferences(prefs = {}) {
       const bounded = (value, min, max, fallback) => {
         const number = Number(value);
         return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
       };
+      const factor = screenDefaultFactor();
+      // Default for a missing value: 100% scaled by the screen factor.
+      const def = (min, max) => Math.min(max, Math.max(min, Math.round(factor * 100) / 100));
       return {
-        uiScale: bounded(prefs.uiScale, 0.8, 1.25, 1),
-        textScale: bounded(prefs.textScale, 0.8, 1.4, 1),
-        mapTextScale: bounded(prefs.mapTextScale, 0.7, 1.8, 1),
-        routingTextScale: bounded(prefs.routingTextScale, 0.75, 1.5, 1),
-        uiTextScale: bounded(prefs.uiTextScale, 0.75, 1.5, 1),
-        dialogTextScale: bounded(prefs.dialogTextScale, 0.75, 1.4, 1),
-        mapControlsScale: bounded(prefs.mapControlsScale, 0.75, 1.4, 1),
-        searchUiScale: bounded(prefs.searchUiScale, 0.75, 1.5, 1),
-        routingUiScale: bounded(prefs.routingUiScale, 0.75, 1.3, 1),
-        menuUiScale: bounded(prefs.menuUiScale, 0.75, 1.4, 1),
-        dialogUiScale: bounded(prefs.dialogUiScale, 0.75, 1.4, 1),
+        uiScale: bounded(prefs.uiScale, 0.8, 1.25, def(0.8, 1.25)),
+        textScale: bounded(prefs.textScale, 0.8, 1.4, def(0.8, 1.4)),
+        mapTextScale: bounded(prefs.mapTextScale, 0.7, 1.8, def(0.7, 1.8)),
+        routingTextScale: bounded(prefs.routingTextScale, 0.75, 1.5, def(0.75, 1.5)),
+        uiTextScale: bounded(prefs.uiTextScale, 0.75, 1.5, def(0.75, 1.5)),
+        dialogTextScale: bounded(prefs.dialogTextScale, 0.75, 1.4, def(0.75, 1.4)),
+        mapControlsScale: bounded(prefs.mapControlsScale, 0.75, 1.4, def(0.75, 1.4)),
+        searchUiScale: bounded(prefs.searchUiScale, 0.75, 1.5, def(0.75, 1.5)),
+        routingUiScale: bounded(prefs.routingUiScale, 0.75, 1.3, def(0.75, 1.3)),
+        menuUiScale: bounded(prefs.menuUiScale, 0.75, 1.4, def(0.75, 1.4)),
+        dialogUiScale: bounded(prefs.dialogUiScale, 0.75, 1.4, def(0.75, 1.4)),
         darkMode: prefs.darkMode === true,
         forceCanvas: prefs.forceCanvas === true
       };
@@ -6300,6 +6411,8 @@
         function useCanvasMap(reason) {
           if (!window.atlasCanvasGL) {
             const msg = 'The 2D fallback map (lib/canvas-map.js) did not load, so no map can be shown. ' + (reason || '');
+            // Fallback does not work: tell the user to update Google Chrome.
+            window.atlasShowUpdatePrompt && window.atlasShowUpdatePrompt();
             if (window.atlasShowBootError) window.atlasShowBootError(msg);
             throw new Error(msg);
           }
@@ -6313,7 +6426,10 @@
           try {
             if (permanent) localStorage.setItem('atlas_renderer', JSON.stringify({ renderer: 'canvas', ua: navigator.userAgent, reason }));
             else sessionStorage.setItem('atlas_renderer_session', reason);
-            if (sessionStorage.getItem('atlas_reloaded') === '1') return;      // never loop
+            if (sessionStorage.getItem('atlas_reloaded') === '1') {            // never loop
+              if (window.atlasShowUpdatePrompt) window.atlasShowUpdatePrompt();
+              return;
+            }
             sessionStorage.setItem('atlas_reloaded', '1');
           } catch (_) { }
           console.warn('[Atlas] WebGL map failed → restarting with the 2D map: ' + reason);
@@ -7002,8 +7118,9 @@
 
       } catch (e) {
         dbg('❌ FATAL: ' + e.message);
-        if (window.atlasShowBootError && !window.__atlasMapLoaded) window.atlasShowBootError('FATAL during startup: ' + e.message);
         if (window.maplibregl !== window.atlasCanvasGL) window.atlasFallBackToCanvas && window.atlasFallBackToCanvas('startup error: ' + e.message, true);
+        else if (!window.__atlasMapLoaded && window.atlasShowUpdatePrompt) window.atlasShowUpdatePrompt();
+        if (window.atlasShowBootError && !window.__atlasMapLoaded) window.atlasShowBootError('FATAL during startup: ' + e.message);
       }
     }
     function togglePickerMode() {
@@ -7361,17 +7478,76 @@
       let userPositionWatchId = null;
       let userLocationFound = false;
       let deviceHeadingDegrees = null;
+      let lastAcceptedHeading = null;
+      let lastRawMapBearing = null;
+      let lastConeSmoothedAngle = null;
+      let hasAbsoluteOrientation = false;
+      let coneSmoothedAngle = null;
+      let smoothedMapBearing = null;
+      let coneRafId = null;
       const geolocateButton = document.getElementById('btn-geolocate');
+      function stepCone() {
+        if (!userMarkerElement) { atlasDebug('Cone rAF stop (no marker)'); coneRafId = null; return; }
+        const cone = userMarkerElement.querySelector('.user-direction-cone');
+        if (cone) {
+          const alpha = 0.12;
+          const heading = deviceHeadingDegrees === null ? 0 : deviceHeadingDegrees;
+          const rawMapBearing = map && typeof map.getBearing === 'function' ? map.getBearing() : 0;
+          if (smoothedMapBearing === null) smoothedMapBearing = rawMapBearing;
+          let mbDelta = rawMapBearing - smoothedMapBearing;
+          while (mbDelta > 180) mbDelta -= 360;
+          while (mbDelta < -180) mbDelta += 360;
+          smoothedMapBearing += mbDelta * alpha;
+          if (Math.abs(mbDelta) < 0.5) smoothedMapBearing = rawMapBearing;
+          const mapBearing = smoothedMapBearing;
+          const target = heading - mapBearing + 180;
+          // Snap the cone to the (input-smoothed) target. No catch-up rotation, so no jolt.
+          if (coneSmoothedAngle === null) atlasDebug('Cone init angle=' + target.toFixed(1));
+          coneSmoothedAngle = target;
+          if (Math.abs(target - (lastConeSmoothedAngle === null ? target : lastConeSmoothedAngle)) > 10) atlasDebug('Cone step: target=' + target.toFixed(1) + ' mapBearing=' + mapBearing.toFixed(1) + ' heading=' + heading.toFixed(1));
+          if (lastRawMapBearing !== null) { let md = rawMapBearing - lastRawMapBearing; while (md > 180) md -= 360; while (md < -180) md += 360; if (Math.abs(md) > 10) atlasDebug('Cone mapBearing jump: prev=' + lastRawMapBearing.toFixed(1) + ' raw=' + rawMapBearing.toFixed(1)); }
+          lastRawMapBearing = rawMapBearing;
+            if (lastConeSmoothedAngle === null || Math.abs(coneSmoothedAngle - lastConeSmoothedAngle) > 5) { atlasDebug('Cone transform: ' + coneSmoothedAngle.toFixed(1) + ' (prev=' + (lastConeSmoothedAngle === null ? 'null' : lastConeSmoothedAngle.toFixed(1)) + ')'); lastConeSmoothedAngle = coneSmoothedAngle; }
+          cone.style.transform = `translate(-50%, -50%) rotate(${coneSmoothedAngle}deg) translateY(1rem)`;
+          cone.style.opacity = deviceHeadingDegrees === null ? '.28' : '1';
+        }
+        coneRafId = requestAnimationFrame(stepCone);
+      }
       function updateUserDirectionCone() {
         if (!userMarkerElement) return;
-        const cone = userMarkerElement.querySelector('.user-direction-cone');
-        if (!cone) return;
-        const heading = deviceHeadingDegrees === null ? 0 : deviceHeadingDegrees;
-        const mapBearing = map && typeof map.getBearing === 'function' ? map.getBearing() : 0;
-        cone.style.transform = `translate(-50%, -50%) rotate(${heading - mapBearing + 180}deg) translateY(1rem)`;
-        cone.style.opacity = deviceHeadingDegrees === null ? '.28' : '1';
+        if (coneRafId === null) { atlasDebug('Cone rAF start'); coneRafId = requestAnimationFrame(stepCone); }
       }
+      function showUserLocationMarker(coords, heading) {
+        if (!map) return;
+        atlasDebug('showUserLocationMarker: heading=' + (Number.isFinite(heading) ? heading.toFixed(1) : 'none') + ' orientationListening=' + orientationListening + ' userMarker=' + (userMarker ? 'exists' : 'null'));
+        if (Number.isFinite(heading) && heading >= 0 && !orientationListening) deviceHeadingDegrees = heading;
+        if (userMarker) userMarker.setLngLat(coords);
+        else {
+          atlasDebug('Cone new marker created');
+          coneSmoothedAngle = null;
+          smoothedMapBearing = null;
+          lastAcceptedHeading = null;
+          lastRawMapBearing = null;
+          lastConeSmoothedAngle = null;
+          userMarkerElement = document.createElement('div');
+          userMarkerElement.className = 'user-location-marker';
+          userMarkerElement.setAttribute('aria-label', 'Current location and direction');
+          userMarkerElement.innerHTML = '<svg class="user-direction-cone" viewBox="0 0 52 52" aria-hidden="true"><path d="M26 2 C22 13 13 26 11 37 A18 18 0 0 0 41 37 C39 26 30 13 26 2Z" fill="rgba(37,99,235,.25)" stroke="rgba(37,99,235,.68)" stroke-width="1.5"/></svg><span class="user-location-dot"></span>';
+          userMarkerElement.style.display = 'none';
+          userMarker = new maplibregl.Marker({ element: userMarkerElement, anchor: 'center' }).setLngLat(coords).addTo(map);
+        }
+        // Only show the marker after MapLibre has attached its element to the map DOM.
+        if (!userMarkerElement) userMarkerElement = userMarker.getElement();
+        if (userMarkerElement) userMarkerElement.style.display = '';
+        updateUserDirectionCone();
+        if (typeof window.onUserLocationUpdate === 'function') {
+          try { window.onUserLocationUpdate(coords, heading); } catch (e) { /* ignore */ }
+        }
+      }
+      window.showUserLocationMarker = showUserLocationMarker;
       function handleDeviceOrientation(event) {
+        if (event.type === 'deviceorientationabsolute') hasAbsoluteOrientation = true;
+        if (hasAbsoluteOrientation && event.type !== 'deviceorientationabsolute' && !event.webkitCompassHeading) return;
         let heading = null;
         if (Number.isFinite(event.webkitCompassHeading)) {
           heading = event.webkitCompassHeading;
@@ -7381,7 +7557,32 @@
           heading = (360 - event.alpha) % 360;
         }
         if (heading === null) return;
-        deviceHeadingDegrees = (heading + 360) % 360;
+        heading = (heading + 360) % 360;
+        if (lastAcceptedHeading !== null) {
+          let d = heading - lastAcceptedHeading;
+          while (d > 180) d -= 360;
+          while (d < -180) d += 360;
+          if (Math.abs(d) > 15) {
+            atlasDebug('Cone rejected jolt: ' + lastAcceptedHeading.toFixed(1) + ' -> ' + heading.toFixed(1) + ' delta=' + d.toFixed(1));
+            return;
+          }
+        }
+        const wasNull = (deviceHeadingDegrees === null);
+        lastAcceptedHeading = heading;
+        if (wasNull) {
+          deviceHeadingDegrees = heading;
+          coneSmoothedAngle = null;
+          atlasDebug('Cone first heading: reset angle');
+        } else {
+          // Smooth the input heading so gyro jolts are dampened before reaching the cone.
+          const prevInput = deviceHeadingDegrees;
+          let d2 = heading - deviceHeadingDegrees;
+          while (d2 > 180) d2 -= 360;
+          while (d2 < -180) d2 += 360;
+          deviceHeadingDegrees = (deviceHeadingDegrees + d2 * 0.3 + 360) % 360;
+          if (Math.abs(d2) > 5) atlasDebug('Cone input smooth: raw=' + heading.toFixed(1) + ' prev=' + prevInput.toFixed(1) + ' delta=' + d2.toFixed(1) + ' smoothed=' + deviceHeadingDegrees.toFixed(1));
+        }
+        atlasDebug('Cone raw heading=' + heading.toFixed(1) + ' -> deviceHeading=' + deviceHeadingDegrees.toFixed(1) + ' type=' + event.type + ' abs=' + event.absolute);
         updateUserDirectionCone();
       }
       let orientationListening = false;
@@ -7398,6 +7599,8 @@
         window.removeEventListener('deviceorientationabsolute', handleDeviceOrientation, true);
         window.removeEventListener('deviceorientation', handleDeviceOrientation, true);
         deviceHeadingDegrees = null;
+        lastAcceptedHeading = null;
+        hasAbsoluteOrientation = false;
         updateUserDirectionCone();
       }
       map.on('rotate', updateUserDirectionCone);
@@ -7426,6 +7629,8 @@
         if (!navigator.geolocation) { showToast(t('device_no_gps'), true); return; }
         userLocationFound = false;
         deviceHeadingDegrees = null;
+        lastAcceptedHeading = null;
+        hasAbsoluteOrientation = false;
         const OrientationEvent = window.DeviceOrientationEvent;
         if (OrientationEvent && typeof OrientationEvent.requestPermission === 'function') {
           OrientationEvent.requestPermission().then(permission => {
@@ -7447,7 +7652,8 @@
           if (!userLocationFound) {
             userLocationFound = true;
             if (Number.isFinite(position.coords.heading) && position.coords.heading >= 0) {
-              deviceHeadingDegrees = position.coords.heading;
+              if (orientationListening) atlasDebug('GPS heading ignored (compass active): ' + position.coords.heading.toFixed(1));
+              else deviceHeadingDegrees = position.coords.heading;
             }
             map.flyTo({ center: coords, zoom: 17, duration: 900 });
             geolocateButton.classList.remove('searching');
@@ -7455,15 +7661,7 @@
             geolocateButton.setAttribute('aria-label', 'Stop location tracking');
             geolocateButton.title = 'Stop location tracking';
           }
-          if (userMarker) userMarker.setLngLat(coords);
-          else {
-            userMarkerElement = document.createElement('div');
-            userMarkerElement.className = 'user-location-marker';
-            userMarkerElement.setAttribute('aria-label', 'Current location and direction');
-            userMarkerElement.innerHTML = '<svg class="user-direction-cone" viewBox="0 0 52 52" aria-hidden="true"><path d="M26 2 C22 13 13 26 11 37 A18 18 0 0 0 41 37 C39 26 30 13 26 2Z" fill="rgba(37,99,235,.25)" stroke="rgba(37,99,235,.68)" stroke-width="1.5"/></svg><span class="user-location-dot"></span>';
-            userMarker = new maplibregl.Marker({ element: userMarkerElement, anchor: 'center' }).setLngLat(coords).addTo(map);
-          }
-          updateUserDirectionCone();
+          showUserLocationMarker(coords, position.coords.heading);
           dbg(`Live location: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
         }, error => {
           const msg = error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable');
@@ -10158,8 +10356,14 @@
         simulationLastCameraUpdate = now;
       }
       function syncCompassNeedle() {
+        if (!map) return;
         const needle = $('compass-needle');
-        if (needle && map) needle.setAttribute('transform', `rotate(${-map.getBearing()} 12 12)`);
+        if (needle) needle.setAttribute('transform', `rotate(${-map.getBearing()} 12 12)`);
+        const ball = $('compass-ball');
+        if (ball) {
+          const p = typeof map.getPitch === 'function' ? map.getPitch() : 0;
+          ball.style.transform = `rotateX(${(-p * 0.6).toFixed(1)}deg)`;
+        }
       }
       function resetMapToNorth() {
         if (!map) return;
@@ -10167,8 +10371,7 @@
           simulationCameraNorthUp = true;
           updateSimulationCamera([testOrigin.lon, testOrigin.lat], performance.now(), true);
         } else {
-          if (typeof map.resetNorth === 'function') map.resetNorth({ duration: 500 });
-          else if (typeof map.easeTo === 'function') map.easeTo({ bearing: 0, pitch: 0, duration: 500, essential: true });
+          if (typeof map.easeTo === 'function') map.easeTo({ bearing: 0, pitch: 0, duration: 500, essential: true });
           else if (typeof map.jumpTo === 'function') map.jumpTo({ bearing: 0, pitch: 0 });
           syncCompassNeedle();
         }
@@ -10299,13 +10502,63 @@
         simulationFrame = requestAnimationFrame(animateRouteSimulation);
       }
 
+      // Live GPS origin: the start point stays tied to the user's position, like the round geolocate button.
+      let originWatchId = null, originLastFix = null, originRouteTimer = null;
+      function stopOriginWatch() {
+        if (originWatchId !== null) navigator.geolocation.clearWatch(originWatchId);
+        originWatchId = null;
+        originLastFix = null;
+        if (originRouteTimer) { clearTimeout(originRouteTimer); originRouteTimer = null; }
+      }
+      function refreshGpsOriginRoute() {
+        if (!lastDest || !lastResolvedOrigin || lastResolvedOrigin.source !== 'gps' || !G.stops.length) return;
+        if (typeof map.isMoving === 'function' && map.isMoving()) return;   // don't fight an in-flight camera move
+        if (!$('trip-sheet').classList.contains('open')) return;
+        const next = computeOptions(lastResolvedOrigin, lastDest);
+        if (!next.length) return;                                   // keep the current route on a weak fix
+        const my = ++runId;
+        const previousSig = selectedSig;
+        options = sortOptions(next, sortPreference);
+        const keepPrevious = options.some(option => option.sig === previousSig);
+        selectedSig = keepPrevious ? previousSig : options[0].sig;
+        selectOption(selectedSig, false);
+        if (!keepPrevious) resetTripListScroll();
+        refineWalks(my);
+        atlasDebug(`Live origin route updated: ${lastResolvedOrigin.lat.toFixed(5)}, ${lastResolvedOrigin.lon.toFixed(5)}`);
+      }
+      function onLiveOriginFix(origin) {
+        if (!lastDest || !lastResolvedOrigin || lastResolvedOrigin.source !== 'gps') return;
+        if (originLastFix && hav([originLastFix.lon, originLastFix.lat], [origin.lon, origin.lat]) < 8) return;
+        originLastFix = origin;
+        lastResolvedOrigin = Object.assign({}, lastResolvedOrigin, { lat: origin.lat, lon: origin.lon, heading: origin.heading });
+        if (originRouteTimer) clearTimeout(originRouteTimer);
+        originRouteTimer = setTimeout(() => { originRouteTimer = null; refreshGpsOriginRoute(); }, 1000);
+      }
       async function resolveOrigin() {
         if (!navigator.geolocation) throw new Error(t('device_no_gps'));
+        stopOriginWatch();
         return new Promise((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(
-            position => resolve({ lat: position.coords.latitude, lon: position.coords.longitude, source: 'gps' }),
-            error => reject(new Error(error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable'))),
-            { enableHighAccuracy: true, timeout: CFG.GPS_TIMEOUT_MS, maximumAge: 0 }
+          let settled = false;
+          originWatchId = navigator.geolocation.watchPosition(
+            position => {
+              const c = position.coords;
+              const origin = { lat: c.latitude, lon: c.longitude, heading: c.heading, source: 'gps' };
+              if (typeof window.showUserLocationMarker === 'function') {
+                window.showUserLocationMarker([origin.lon, origin.lat], c.heading);
+              }
+              if (!settled) { settled = true; originLastFix = origin; resolve(origin); return; }
+              onLiveOriginFix(origin);
+            },
+            error => {
+              if (!settled) {
+                settled = true;
+                stopOriginWatch();
+                reject(new Error(error.code === 1 ? t('location_denied') : error.code === 3 ? t('location_timeout') : t('location_unavailable')));
+                return;
+              }
+              if (error.code === 1) { stopOriginWatch(); dbg('⚠️ Live origin watch denied'); }
+            },
+            { enableHighAccuracy: true, timeout: CFG.GPS_TIMEOUT_MS, maximumAge: 1000 }
           );
         });
       }
@@ -10849,6 +11102,7 @@
       // total trip distance: walking legs + distance along the track/route for each transit leg
       const optDist = o => o.legs.reduce((s, l) => s + (l.type === 'walk' ? l.meters : Math.abs(l.b.d - l.a.d)), 0);
       let runId = 0, lastDest = null, options = [], selectedSig = null, lastOriginOv = null, lastResolvedOrigin = null;
+      let recenterActive = false, lastRecenterAt = 0;
       let sortPreference = 'least_transfers';
       let enabledTransitModes = new Set(['bus', 'metro', 'rfr', 'tgm']);
       let sheetAnimationFrame = 0, sheetAnimationTimer = null, sheetAnimationToken = 0;
@@ -10869,10 +11123,13 @@
       function updateMapControlsPosition() {
         const sheet = $('trip-sheet'), controls = $('map-controls');
         if (!sheet || !controls) return;
-        if (!sheet.classList.contains('open')) { controls.style.bottom = ''; return; }
+        const recenterBtn = document.getElementById('btn-recenter');
+        if (!sheet.classList.contains('open')) { controls.style.bottom = ''; if (recenterBtn) recenterBtn.style.bottom = ''; return; }
         const panelHeight = Math.max(0, window.innerHeight - sheet.getBoundingClientRect().top);
         const controlsZoom = parseFloat(getComputedStyle(controls).zoom) || 1;
-        controls.style.bottom = `${Math.ceil((panelHeight + 12) / controlsZoom)}px`;
+        const bottom = `${Math.ceil((panelHeight + 12) / controlsZoom)}px`;
+        controls.style.bottom = bottom;
+        if (recenterBtn) recenterBtn.style.bottom = bottom;
       }
       function watchTripSheet() {
         const sheet = $('trip-sheet');
@@ -10951,14 +11208,19 @@
       function clearCustomMarker() { if (customOriginMarker) { customOriginMarker.remove(); customOriginMarker = null; } showTestMarker(true); }
       function hideOriginBar() {
         $('origin-bar').classList.remove('open'); $('origin-results').classList.remove('open');
+        $('origin-here').classList.remove('searching');
+        stopOriginWatch();
         pendingDest = null; clearCustomMarker();
       }
       function clearTripVisuals() {                                   // wipe a previous route before asking for a new start
         clearRouteStopMarkers();
         stopRouteSimulation(true);
+        stopOriginWatch();
         runId++; lastDest = null; lastOriginOv = null; lastResolvedOrigin = null; options = [];
         stopSheetAnimation();
         $('trip-sheet').classList.remove('open');
+        const _rc = document.getElementById('btn-recenter'); if (_rc) _rc.style.display = 'none';
+        recenterActive = false;
         resetTripListScroll();
         updateMapControlsPosition();
         if (map.getSource('trip')) { map.getSource('trip').setData(EMPTY); map.getSource('trip-pts').setData(EMPTY); }
@@ -10967,7 +11229,7 @@
       function askOrigin(lat, lon, name, zoom = 15) {
         clearTripVisuals();
         pendingDest = { lat, lon, name };
-        $('origin-input').value = ''; $('origin-here').classList.remove('active'); $('origin-results').classList.remove('open');
+        $('origin-input').value = ''; $('origin-here').classList.remove('active'); $('origin-here').classList.remove('searching'); $('origin-results').classList.remove('open');
         $('origin-bar').classList.add('open');
         map.flyTo({ center: [lon, lat], zoom });
       }
@@ -10975,7 +11237,14 @@
         if (!pendingDest) return;
         clearCustomMarker();
         $('origin-input').value = '𖦏 ' + t('current_location'); $('origin-here').classList.add('active');
+        $('origin-here').classList.add('searching');
         $('origin-results').classList.remove('open'); $('origin-input').blur();
+        showToast(t('location_finding'));
+        // Also start the round geolocate button so it flashes blue and keeps tracking the position.
+        const geoBtn = document.getElementById('btn-geolocate');
+        if (geoBtn && !geoBtn.classList.contains('active')) {
+          try { geoBtn.click(); } catch (e) { /* ignore */ }
+        }
         planTripTo(pendingDest.lat, pendingDest.lon, pendingDest.name, null);
       }
       function renderOriginResults() {
@@ -11228,11 +11497,14 @@ ${toText}</small></div></div>`;
           const startButton = SHOW_SIMULATION_BUTTON && sel && canSimulate
             ? `<button class="trip-start-simulation" type="button" data-start-route="${esc(o.sig)}">▶ ${LANG === 'ar' ? 'ابدأ محاكاة المسار' : 'Start route simulation'}</button>`
             : '';
+          const startFollowButton = sel
+            ? `<button class="trip-start-simulation" type="button" data-start-follow="${esc(o.sig)}">▶ ${LANG === 'ar' ? 'ابدأ' : (LANG === 'fr' ? 'Démarrer' : 'Start')}</button>`
+            : '';
 
           return `<div class="trip-card${sel ? ' sel' : ''}" data-sig="${esc(o.sig)}">
       <div class="trip-top"><span class="trip-time">${fmtMin(o.total)} <span class="trip-dist">· ${fmtDist(optDist(o))}</span></span></div>
       ${chipsHTML}
-      <div class="trip-subline">${sub}</div>${steps}${startButton}
+      <div class="trip-subline">${sub}</div>${steps}${startFollowButton}${startButton}
     </div>`;
         }).join('') + `<div class="trip-foot">${t('estimates')}</div>`;
 
@@ -11513,6 +11785,137 @@ ${toText}</small></div></div>`;
           routeStopMarkers.push(new maplibregl.Marker({ element, anchor: 'center' }).setLngLat([lon, lat]).addTo(map));
         });
       }
+      function shortestBearing(current, target) {
+        const c = ((Number(current) || 0) % 360 + 360) % 360;
+        const t = ((Number(target) || 0) % 360 + 360) % 360;
+        let delta = t - c;
+        if (delta > 180) delta -= 360;
+        if (delta < -180) delta += 360;
+        return c + delta;
+      }
+      function startRouteFollow(option) {
+        if (!option || !map) return;
+        try { showToast(LANG === 'ar' ? 'الانتقال إلى موقعك' : (LANG === 'fr' ? 'Déplacement vers votre position' : 'Moving to your location')); } catch (e) { /* ignore */ }
+        const recenterBtn0 = document.getElementById('btn-recenter');
+        if (recenterBtn0) { recenterBtn0.style.display = 'inline-flex'; recenterActive = false; recenterBtn0.classList.remove('active'); recenterBtn0.setAttribute('aria-pressed', 'false'); }
+        const parts = routeGeometryParts(option);
+        const coords = parts.length ? parts[0].coords : [];
+        if (coords.length < 2) return;
+        const origin = option.ctx && option.ctx.origin;
+        // Prefer the live GPS position when the route started from "Current location".
+        let start = origin && Number.isFinite(origin.lon) && Number.isFinite(origin.lat)
+          ? [origin.lon, origin.lat] : coords[0];
+        if (origin && origin.source === 'gps' && lastResolvedOrigin && lastResolvedOrigin.source === 'gps' && Number.isFinite(lastResolvedOrigin.lon) && Number.isFinite(lastResolvedOrigin.lat)) {
+          start = [lastResolvedOrigin.lon, lastResolvedOrigin.lat];
+        }
+        if (!Array.isArray(start) || !Number.isFinite(start[0]) || !Number.isFinite(start[1])) {
+          start = Array.isArray(coords[0]) ? coords[0] : [coords[0][0], coords[0][1]];
+        }
+        if (origin && origin.source === 'gps' && typeof window.showUserLocationMarker === 'function') {
+          try {
+            window.showUserLocationMarker(start, lastResolvedOrigin && Number.isFinite(lastResolvedOrigin.heading) ? lastResolvedOrigin.heading : (typeof origin.heading === 'number' ? origin.heading : undefined));
+          } catch (err) {
+            atlasDebug('Start: user marker failed: ' + err.message);
+          }
+        }
+        atlasDebug(`Start follow: origin=${origin ? origin.source : 'none'} start=${start[1].toFixed(5)},${start[0].toFixed(5)}`);
+        const recenterBtn = document.getElementById('btn-recenter');
+        if (recenterBtn) atlasDebug('Recenter button present');
+        else atlasDebug('Recenter button NOT found');
+        // Collapse the route sheet fully so the map and the user icon are not covered.
+        try {
+          const sheet = $('trip-sheet');
+          if (sheet) {
+            sheet.classList.remove('expanded', 'animating');
+            sheet.classList.add('collapsed');
+            sheet.style.height = '';
+            updateMapControlsPosition();
+          }
+        } catch (e) { atlasDebug('Start sheet collapse failed: ' + e.message); }
+        // Rotate toward where the user is looking when a heading is available.
+        let userHeading = null;
+        if (lastResolvedOrigin && Number.isFinite(lastResolvedOrigin.heading) && lastResolvedOrigin.heading >= 0) userHeading = lastResolvedOrigin.heading;
+        else if (origin && Number.isFinite(origin.heading) && origin.heading >= 0) userHeading = origin.heading;
+        let bearing = userHeading !== null ? (userHeading + 360) % 360 : 0;
+        if (userHeading === null) {
+          let ahead = coords[coords.length - 1];
+          try {
+            for (let i = 1; i < coords.length; i++) {
+              if (hav(start, coords[i]) >= 15) { ahead = coords[i]; break; }
+            }
+            const lat1 = start[1] * RAD, lat2 = ahead[1] * RAD, dLon = (ahead[0] - start[0]) * RAD;
+            const yy = Math.sin(dLon) * Math.cos(lat2);
+            const xx = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+            bearing = (Math.atan2(yy, xx) / RAD + 360) % 360;
+          } catch (e) { atlasDebug('Start bearing calc failed: ' + e.message); }
+        }
+        try { bearing = shortestBearing(map && typeof map.getBearing === 'function' ? map.getBearing() : 0, bearing); } catch (e) { /* ignore */ }
+        const height = (window.innerHeight) || (map.getCanvas && map.getCanvas().clientHeight) || 1;
+        const targetY = Math.round(height * 0.55);
+        const camera = {
+          center: start,
+          zoom: 17.5,
+          pitch: 35,
+          bearing: bearing,
+          offset: [0, targetY - Math.round(height / 2)],
+          duration: 1000,
+          essential: true
+        };
+        if (typeof map.stop === 'function') map.stop();
+        try {
+          map.flyTo(camera);
+          atlasDebug(`Start camera: zoom=${map.getZoom().toFixed(1)} pitch=${map.getPitch().toFixed(1)} targetPitch=40`);
+        } catch (err) {
+          atlasDebug('Start camera flyTo failed: ' + err.message);
+          try { map.easeTo({ center: start, zoom: 17.5, pitch: 40, bearing: bearing, duration: 800, essential: true }); } catch (e2) { atlasDebug('easeTo failed: ' + e2.message); }
+        }
+        if (typeof map.triggerRepaint === 'function') map.triggerRepaint();
+        simulationCameraNorthUp = false;
+        syncCompassNeedle();
+        setTimeout(() => {
+          try {
+            const z = map.getZoom(), p = map.getPitch();
+            atlasDebug(`Start camera after: zoom=${z.toFixed(1)} pitch=${p.toFixed(1)}`);
+            if (z < 17 || p < 30) {
+              atlasDebug('Start camera did not reach target; jumping');
+              try { map.easeTo({ center: start, zoom: 17.5, pitch: 35, bearing: bearing, duration: 800, essential: true, offset: [0, targetY - Math.round(height / 2)] }); } catch (e3) { atlasDebug('easeTo2 failed: ' + e3.message); }
+            }
+          } catch (e) { /* ignore */ }
+        }, 1200);
+      }
+      function recenterOnUser() {
+        if (!map) return;
+        let origin = lastResolvedOrigin;
+        if (!origin || origin.source !== 'gps' || !Number.isFinite(origin.lon)) {
+          const gb = document.getElementById('btn-geolocate');
+          if (gb && !gb.classList.contains('active')) { try { gb.click(); } catch (e) { /* ignore */ } }
+          return;
+        }
+        const heading = Number.isFinite(origin.heading) && origin.heading >= 0 ? origin.heading : null;
+        const targetBearing = heading !== null ? (heading + 360) % 360 : map.getBearing();
+        const bearing = shortestBearing(map.getBearing(), targetBearing);
+        atlasDebug('Recenter: mapBearing=' + map.getBearing().toFixed(1) + ' target=' + targetBearing.toFixed(1) + ' chosen=' + bearing.toFixed(1));
+        try {
+          map.flyTo({ center: [origin.lon, origin.lat], zoom: Math.max(map.getZoom(), 16), pitch: 35, bearing: bearing, duration: 700, essential: true });
+        } catch (e) { atlasDebug('Recenter failed: ' + e.message); }
+      }
+      window.onUserLocationUpdate = (coords, heading) => {
+        if (!recenterActive || !map) return;
+        const now = Date.now();
+        if (now - lastRecenterAt < 2000) return;
+        lastRecenterAt = now;
+        const lng = Array.isArray(coords) ? coords[0] : (coords && coords.lon);
+        const lat = Array.isArray(coords) ? coords[1] : (coords && coords.lat);
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+        const h = Number.isFinite(heading) && heading >= 0 ? heading : null;
+        const targetBearing = h !== null ? (h + 360) % 360 : map.getBearing();
+        const bearing = shortestBearing(map.getBearing(), targetBearing);
+        atlasDebug('Follow: mapBearing=' + map.getBearing().toFixed(1) + ' target=' + targetBearing.toFixed(1) + ' chosen=' + bearing.toFixed(1));
+        try {
+          map.easeTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 16), pitch: 35, bearing: bearing, duration: 600, essential: true });
+        } catch (e) { /* ignore */ }
+      };
+
       function drawOption(o, fit) {
         ensureLayers();
         applyMapTextScale();
@@ -11599,6 +12002,7 @@ ${toText}</small></div></div>`;
       async function calculateTripTo(lat, lon, name, originOv) {          // originOv = a typed starting point; omit it to start from the current position
         await loadRouteDistricts();
         stopRouteSimulation(true);
+        if (originOv) stopOriginWatch();                                // a typed start point is not the live position
         if (!originOv && CFG.USE_TEST_ORIGIN) {
           // Every new simulated trip begins at the fixed south-of-Lac test location.
           testOrigin = { ...CFG.TEST_ORIGIN };
@@ -11611,11 +12015,25 @@ ${toText}</small></div></div>`;
         const my = ++runId; lastDest = { lat, lon, name }; lastOriginOv = originOv || null; lastResolvedOrigin = null;
         openSheet();
         $('trip-title').textContent = `${t('to')} ${dispName(name)}`; $('trip-sub').textContent = '';
-        setBody('<div class="trip-msg">Loading transit data…</div>'); let origin;
-        try { origin = originOv || await resolveOrigin(); } catch (e) {
+        let origin;
+        if (originOv) {
+          setBody('<div class="trip-msg">Loading transit data…</div>');
+        } else {
+          setBody(`<div class="trip-msg">${esc(t('location_finding'))}</div>`);
+          $('origin-here').classList.add('searching');
+        }
+        try {
+          origin = originOv || await resolveOrigin();
+          if (origin.source === 'gps' && typeof window.showUserLocationMarker === 'function') {
+            window.showUserLocationMarker([origin.lon, origin.lat], origin.heading);
+            dbg(`GPS origin found: ${origin.lat.toFixed(5)}, ${origin.lon.toFixed(5)}`);
+          }
+        } catch (e) {
+          $('origin-here').classList.remove('searching');
           setBody(`<div class="trip-msg">${esc(String(e.message || e))}</div>`);
           return;
         }
+        $('origin-here').classList.remove('searching');
         try {
           dbg('🔄 Step 1: Starting loadTransitData...');
           await loadTransitData();
@@ -11650,7 +12068,19 @@ ${toText}</small></div></div>`;
         $('trip-toggle').onclick = () => toggleSheet();
         $('trip-handle').onclick = () => toggleSheet();
         $('btn-compass').onclick = resetMapToNorth;
+        const recenterBtn = $('btn-recenter');
+        if (recenterBtn) {
+          recenterBtn.onclick = () => {
+            recenterActive = !recenterActive;
+            recenterBtn.classList.toggle('active', recenterActive);
+            recenterBtn.setAttribute('aria-pressed', String(recenterActive));
+            if (recenterActive) recenterOnUser();
+          };
+        }
         map.on('rotate', syncCompassNeedle);
+        map.on('pitch', syncCompassNeedle);
+        map.on('move', syncCompassNeedle);
+        map.on('moveend', syncCompassNeedle);
         syncCompassNeedle();
         const routeCancelModal = $('route-cancel-modal');
         $('route-cancel-keep').onclick = () => dismissRouteCancelDialog();
@@ -11743,6 +12173,13 @@ ${toText}</small></div></div>`;
             e.stopPropagation();
             const option = options.find(item => item.sig === startButton.dataset.startRoute);
             if (option) startRouteSimulation(option);
+            return;
+          }
+          const followBtn = e.target.closest('[data-start-follow]');
+          if (followBtn) {
+            e.stopPropagation();
+            const option = options.find(item => item.sig === followBtn.dataset.startFollow);
+            if (option) startRouteFollow(option);
             return;
           }
           const c = e.target.closest('.trip-card');

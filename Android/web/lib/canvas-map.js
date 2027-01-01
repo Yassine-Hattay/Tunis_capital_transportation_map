@@ -70,6 +70,11 @@
   var INERTIA_DECELERATION = 0.00075;
   var INERTIA_MAX_DURATION = 1500;
   var INERTIA_SAMPLE_WINDOW = 120;
+  // 3D tilt (pitch) for the 2D renderer. The flat map is drawn into a larger
+  // buffer, then warped with a ground-plane perspective (see _paintTilt).
+  var TILT_MAX_PITCH = 40; // degrees; same limit as the WebGL map
+  var TILT_FLAT_W = 1.9; // flat buffer width / screen width
+  var TILT_FLAT_H = 1.95; // flat buffer height / screen height
   var DETAIL_ROAD_MIN_ZOOM = {'streets-tertiary':12,'streets-residential':14,'streets-unclassified':15,'streets-pedestrian':16};
   var PLACE_LABEL_LAYERS = {'place-labels':1,'pois':1,'public-transport':1,'sites-generic-label':1,'street-labels':1};
 
@@ -763,7 +768,8 @@
   function CanvasMap(opts) {
     var self=this;
     this.el=typeof opts.container==='string'?document.getElementById(opts.container):opts.container;
-    this.center=ll(opts.center); this.zoom=opts.zoom||13;this.bearing=0;
+    this.center=ll(opts.center); this.zoom=opts.zoom||13;this.bearing=0;this.pitch=0;
+    this._tiltCanvas=null; this._tiltCtx=null;
     // Keep the offline Canvas renderer on the same expanded v4 coverage as index.html.
     this.limits=Bounds.convert(opts.maxBounds||[[9.9002871,36.6377205],[10.4160749,37.113771]]);
     this.placeLabelMinZoom=typeof opts.placeLabelMinZoom==='number'?opts.placeLabelMinZoom:21;
@@ -1015,14 +1021,70 @@
   CanvasMap.prototype.getCenter=function(){return this._effectiveCenter();};
   CanvasMap.prototype.getZoom=function(){return this.zoom;};
   CanvasMap.prototype.getBearing=function(){return this.bearing;};
-  CanvasMap.prototype.project=function(p){var a=world(p,this.zoom),c=world(this._effectiveCenter(),this.zoom),dx=a.x-c.x,dy=a.y-c.y,r=-this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return {x:dx*co-dy*si+this.w/2,y:dx*si+dy*co+this.h/2};};
-  CanvasMap.prototype.unproject=function(p){var c=world(this._effectiveCenter(),this.zoom),dx=p.x-this.w/2,dy=p.y-this.h/2,r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);return unworld({x:c.x+dx*co-dy*si,y:c.y+dx*si+dy*co},this.zoom);};
+  CanvasMap.prototype.getPitch=function(){return this.pitch;};
+  // Ground-plane tilt: flat offset (u,v) from the map center -> screen offset.
+  CanvasMap.prototype._tiltParams=function(viewH){
+    var p=this.pitch;
+    if(!(p>0.05))return null;
+    if(p>TILT_MAX_PITCH)p=TILT_MAX_PITCH;
+    var h=viewH||this.h||0;
+    if(!h)return null;
+    var rad=p*DEG_TO_RAD,s=Math.sin(rad),c=Math.cos(rad);
+    // H is the virtual camera height. Raising H keeps the far edge of the view
+    // inside the flat buffer, so the tilt range is not limited by buffer size.
+    var margin=this._viewMargin||32,viewW=this.w||0;
+    var Vmax=(TILT_FLAT_H/2)*h+margin-4;
+    var HminV=(0.5*h*s*Vmax*c)/Math.max(1e-6,Vmax*c-0.5*h);
+    var HminH=0;
+    if(viewW>0){
+      var Kmax=((TILT_FLAT_W/2)*viewW+margin-4)/(0.5*viewW);
+      HminH=Kmax*0.5*h*s/Math.max(1e-6,Kmax-1);
+    }
+    var H=Math.max(0.42*h,HminV,HminH,0.51*h*s);
+    return {s:s,c:c,H:H};
+  };
+  function tiltForward(t,u,v){
+    var d=t.H/t.c - v*t.s;
+    if(d<0.001)d=0.001;
+    return {x:(t.H/t.c)*u/d, y:t.H*v/d};
+  }
+  function tiltInverse(t,X,Y){
+    var den=t.H*t.c+Y*t.s*t.c;
+    if(den<0.0001)return null;
+    var d=t.H*t.H/den;
+    return {x:X*d*t.c/t.H, y:Y*d/t.H};
+  }
+  CanvasMap.prototype.project=function(p){
+    var a=world(p,this.zoom),c=world(this._effectiveCenter(),this.zoom),dx=a.x-c.x,dy=a.y-c.y,r=-this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);
+    var x=dx*co-dy*si+this.w/2,y=dx*si+dy*co+this.h/2;
+    var t=this._tiltParams(this.h);
+    if(t){var f=tiltForward(t,x-this.w/2,y-this.h/2);x=this.w/2+f.x;y=this.h/2+f.y;}
+    return {x:x,y:y};
+  };
+  CanvasMap.prototype.unproject=function(p){
+    var x=p.x,y=p.y,t=this._tiltParams(this.h);
+    if(t){
+      var inv=tiltInverse(t,x-this.w/2,y-this.h/2);
+      if(!inv)inv={x:0,y:-t.H/t.s*0.98};
+      x=this.w/2+inv.x;y=this.h/2+inv.y;
+    }
+    var c=world(this._effectiveCenter(),this.zoom),dx=x-this.w/2,dy=y-this.h/2,r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);
+    return unworld({x:c.x+dx*co-dy*si,y:c.y+dx*si+dy*co},this.zoom);
+  };
   CanvasMap.prototype.getBounds=function(){return new Bounds(this.unproject({x:0,y:0}),this.unproject({x:this.w,y:this.h}));};
   CanvasMap.prototype.jumpTo=CanvasMap.prototype.easeTo=CanvasMap.prototype.flyTo=function(o) {
     this._cancelInertia();
     this._glide.dx=0;this._glide.dy=0;this._glide.valid=false;
     if(o.center) this.center=ll(o.center); if(o.zoom!==undefined) this.zoom=Math.max(2,Math.min(24,o.zoom));
     if(o.bearing!==undefined){var previous=this.bearing;this.bearing=((Number(o.bearing)%360)+360)%360;if(previous!==this.bearing)this.fire('rotate',{});}
+    if(o.pitch!==undefined){var np=Math.max(0,Math.min(TILT_MAX_PITCH,Number(o.pitch)||0));if(np!==this.pitch){this.pitch=np;this._panState.valid=false;this.fire('pitch',{});}}
+    if(o.offset&&(Number(o.offset[0])||Number(o.offset[1]))){
+      // Place the given center point at screen center + offset (same meaning as MapLibre).
+      var ox=Number(o.offset[0])||0,oy=Number(o.offset[1])||0,tp=this._tiltParams(this.h),u=ox,v=oy;
+      if(tp){var inv=tiltInverse(tp,ox,oy);if(inv){u=inv.x;v=inv.y;}}
+      var ob=this.bearing*DEG_TO_RAD,owx=u*Math.cos(ob)-v*Math.sin(ob),owy=u*Math.sin(ob)+v*Math.cos(ob),oc=world(this.center,this.zoom);
+      this.center=unworld({x:oc.x-owx,y:oc.y-owy},this.zoom);
+    }
     this._clamped=false;this.clamp();this.render();this.fire('moveend',{});this.fire('zoomend',{});return this;
   };
   CanvasMap.prototype._minZoomForView=function(){
@@ -1053,7 +1115,10 @@
     if(bearing===undefined)bearing=this.bearing;
     var w=this.w||0,h=this.h||0,r=bearing*DEG_TO_RAD;
     var c=Math.abs(Math.cos(r)),s=Math.abs(Math.sin(r));
-    return {x:(w*c+h*s)/2,y:(w*s+h*c)/2};
+    var ex=(w*c+h*s)/2,ey=(w*s+h*c)/2;
+    // A tilted view shows extra ground ahead, so keep a wider margin inside maxBounds.
+    if(this.pitch>0.05){ex*=1.6;ey*=2.2;}
+    return {x:ex,y:ey};
   };
   CanvasMap.prototype._clampWorldCenter=function(pt,zoom,bearing){
     if(!this.limits)return pt;
@@ -1111,7 +1176,7 @@
     while(z>2){var a=world([b.w,b.n],z),c=world([b.e,b.s],z);if(c.x-a.x<=width&&c.y-a.y<=height)break;z-=0.25;}
     var a=world([b.w,b.n],z),c=world([b.e,b.s],z);
     var center=unworld({x:(a.x+c.x)/2+(right-left)/2,y:(a.y+c.y)/2+(bottom-top)/2},z);
-    return this.jumpTo({center:center,zoom:z});
+    return this.jumpTo({center:center,zoom:z,pitch:o.pitch||0});
   };
   CanvasMap.prototype.resize=function(){
     var w=this.el.clientWidth,h=this.el.clientHeight;
@@ -1147,9 +1212,10 @@
     };
   };
   CanvasMap.prototype.bindInput=function(){
-    var self=this,pts={},ptCount=0,drag=null,rect=null,moved=false,pinch=0,pinchAngle=0,samples=[];
+    var self=this,pts={},ptCount=0,drag=null,rect=null,moved=false,pinch=0,pinchAngle=0,pinchMidY=0,samples=[];
     function point(e){return {x:e.clientX-(rect?rect.left:0),y:e.clientY-(rect?rect.top:0)};}
     function distance(){var a=Object.keys(pts);if(a.length<2)return 0;var p=pts[a[0]],q=pts[a[1]];return Math.hypot(p.x-q.x,p.y-q.y);}
+    function midY(){var a=Object.keys(pts);if(a.length<2)return 0;return (pts[a[0]].y+pts[a[1]].y)/2;}
     function angle(){var a=Object.keys(pts);if(a.length<2)return 0;var p=pts[a[0]],q=pts[a[1]];return Math.atan2(q.y-p.y,q.x-p.x);}
     function applyPinchGPU(){
       var pv=self._pinchView;if(!pv)return;
@@ -1187,8 +1253,8 @@
       var p=point(e);pts[e.pointerId]=p;
       try{self.el.setPointerCapture(e.pointerId);}catch(err){}
       var cw=world(self.center,self.zoom);
-      drag={p:p,c:cw,bounds:self._computePanBounds(cw,self.zoom,self.bearing)};
-      moved=false;pinch=distance();pinchAngle=angle();
+      drag={p:p,lastP:p,c:cw,bounds:self._computePanBounds(cw,self.zoom,self.bearing)};
+      moved=false;pinch=distance();pinchAngle=angle();pinchMidY=pinch>0?midY():0;
       self._interacting=true;self._pinching=pinch>0;
       if(self._pinching&&!self._pinchView){
         self._pinchView={zoom:self.zoom,bearing:self.bearing};
@@ -1214,8 +1280,22 @@
           self.bearing=(self.bearing-delta+360)%360;
           self.fire('rotate', {});
         }
+        // Two-finger vertical drag = tilt: drag up for more tilt, drag down to flatten.
+        var my=midY(),dyMid=my-pinchMidY;pinchMidY=my;
+        var tiltChanged=false;
+        if(Math.abs(dyMid)>0.4){
+          var np=Math.max(0,Math.min(TILT_MAX_PITCH,self.pitch-dyMid*0.35));
+          if(np!==self.pitch){self.pitch=np;self._panState.valid=false;tiltChanged=true;self.fire('pitch',{});}
+        }
         pinch=dist;pinchAngle=nextAngle;moved=true;
         self._pinching=true;self._clamped=false;
+        if(tiltChanged){
+          // Tilt changes the image shape, so drop the CSS pinch preview and redraw.
+          self._pinchView=null;
+          if(self._pinchApplyFrame){cancelAnimationFrame(self._pinchApplyFrame);self._pinchApplyFrame=0;}
+          self.render('tilt-pinch');
+          return;
+        }
         if(self._pinchView){
           // Coalesce touch moves to one transform write per animation frame.
           if(!self._pinchApplyFrame){
@@ -1232,6 +1312,19 @@
       var dx=p.x-drag.p.x,dy=p.y-drag.p.y;
       if(!moved&&(dx*dx+dy*dy)>16){moved=true;self.fire('dragstart',{});}
       if(moved){
+        if(self.pitch>0.05){
+          // Tilted view: move the ground point under the finger with the finger.
+          var cwNow=world(self.center,self.zoom);
+          var prevP=drag.lastP||drag.p;
+          var wPrev=world(self.unproject(prevP),self.zoom),wNow=world(self.unproject(p),self.zoom);
+          var tiltTarget=self._clampWorldCenter({x:cwNow.x-(wNow.x-wPrev.x),y:cwNow.y-(wNow.y-wPrev.y)},self.zoom,self.bearing);
+          self.center=unworld(tiltTarget,self.zoom);
+          drag.lastP=p;self._clamped=true;
+          sample(performance.now(),dx,dy);
+          self._glide.valid=false;self._glide.dx=0;self._glide.dy=0;
+          self.render('drag-tilt');
+          return;
+        }
         var g=self._glide;
         if(self.bearing===0){
           if(drag.bounds){
@@ -1299,7 +1392,7 @@
           if(self._flushPendingTileRedraw())self.render();
         } else {
           var fling=false;
-          if(!wasPinching&&e.type==='pointerup'&&samples.length>=2){
+          if(!wasPinching&&e.type==='pointerup'&&samples.length>=2&&!(self.pitch>0.05)){
             var nowT=performance.now(),lastS=samples[samples.length-1];
             if(nowT-lastS.t<=100){
               var firstS=samples[0],dt=lastS.t-firstS.t;
@@ -1327,7 +1420,7 @@
           self._syncCenterFromGlide();
           samples.length=0;
           var remKey=Object.keys(pts)[0],rcw=world(self.center,self.zoom);
-          drag={p:pts[remKey],c:rcw,bounds:self._computePanBounds(rcw,self.zoom,self.bearing)};
+          drag={p:pts[remKey],lastP:pts[remKey],c:rcw,bounds:self._computePanBounds(rcw,self.zoom,self.bearing)};
           self.render();
         } else {
           self._pinching=true;
@@ -1354,6 +1447,8 @@
     this.zoom=Math.max(2,Math.min(24,this.zoom+dz));
     var a=world(anchor,this.zoom),r=this.bearing*DEG_TO_RAD,co=Math.cos(r),si=Math.sin(r);
     var ox=p.x-this.w/2,oy=p.y-this.h/2;
+    var tw=this._tiltParams(this.h);
+    if(tw){var invw=tiltInverse(tw,ox,oy);if(invw){ox=invw.x;oy=invw.y;}}
     this.center=unworld({x:a.x-(ox*co-oy*si),y:a.y-(ox*si+oy*co)},this.zoom);
     this._clamped=false;this.clamp();
     this._glide.valid=false;
@@ -2070,6 +2165,46 @@
     }
     return {minX:minX,minY:minY,maxX:maxX,maxY:maxY};
   }
+  // Warp the flat frame (drawn into _tiltCanvas) onto the visible view with a
+  // ground-plane perspective. The screen is split into thin horizontal strips;
+  // inside one strip the perspective is close to a straight scale + shift.
+  CanvasMap.prototype._paintTilt=function(viewCtx,t,W,H,margin,dpr,fw,fh){
+    var cw=viewCtx.canvas.width,ch=viewCtx.canvas.height;
+    viewCtx.setTransform(1,0,0,1,0,0);
+    viewCtx.globalAlpha=1;
+    viewCtx.imageSmoothingEnabled=true;
+    viewCtx.fillStyle=this._bgColor||'#f8f4f0';
+    viewCtx.fillRect(0,0,cw,ch);
+    var src=this._tiltCanvas;
+    if(!src)return;
+    var halfW=W/2,halfH=H/2,Hh=t.H,s=t.s,c=t.c;
+    var fcx=fw/2,fcy=fh/2;
+    var srcW=src.width,srcH=src.height;
+    // Use whole device-pixel rows for the strips. Then strip edges meet
+    // exactly, with no half-covered seam rows, and the strip is thin enough
+    // that the horizontal scale does not jump between strips.
+    var stepDev=Math.max(1,Math.round(2*dpr));
+    for(var dy=0;dy<ch;dy+=stepDev){
+      var dy1=Math.min(ch,dy+stepDev);
+      var Y0=dy/dpr-margin-halfH,Y1=dy1/dpr-margin-halfH;
+      var d0d=Hh*c+Y0*s*c,d1d=Hh*c+Y1*s*c;
+      if(d0d<=0.0001||d1d<=0.0001)continue;
+      var dm=Hh*Hh/(Hh*c+((Y0+Y1)/2)*s*c);
+      var sc=dm*c/Hh,halfSrc=halfW*sc;
+      var v0=Y0*(Hh*Hh/d0d)/Hh,v1=Y1*(Hh*Hh/d1d)/Hh;
+      if(v1<=v0)v1=v0+0.05;
+      var sx=(margin+fcx-halfSrc)*dpr,sw=2*halfSrc*dpr;
+      var sy=(margin+fcy+v0)*dpr,sh=(v1-v0)*dpr;
+      var dx=0,dw=cw;
+      // Keep the source window inside the flat buffer.
+      if(sx<0){var cutL=-sx;dx+=cutL/sw*cw;dw-=cutL/sw*cw;sw-=cutL;sx=0;}
+      if(sx+sw>srcW){var cutR=sx+sw-srcW;dw-=cutR/sw*cw;sw=srcW-sx;}
+      if(sy<0){var cutT=-sy;sh-=cutT;sy=0;}
+      if(sy+sh>srcH){sh=srcH-sy;}
+      if(sw<=0||sh<=0||dw<=0||dy1<=dy)continue;
+      viewCtx.drawImage(src,sx,sy,sw,sh,dx,dy,dw,dy1-dy);
+    }
+  };
   CanvasMap.prototype._paintVectorRect=function(pctx,tiles,z,zoom,size,dpr,margin,rx,ry,rw,rh,hasBearing,br,w,h){
     if(rw<=0||rh<=0)return;
     pctx.save();
@@ -2209,7 +2344,7 @@
     ctx.setTransform(dpr,0,0,dpr,margin*dpr,margin*dpr);
   };
   CanvasMap.prototype.draw=function(){
-    var ctx=this._vctx;if(!ctx||!this.w||!this.h)return;
+    var viewCtx=this._vctx;if(!viewCtx||!this.w||!this.h)return;
     var pStart=performance.now();
     this._pBuilds=0;this._pBuildMs=0;this._pSymMs=0;this._pMode='bitmap';this._pDraws++;
     // Bake any in-flight glide offset into the center so an async redraw (tile
@@ -2222,8 +2357,32 @@
     this._syncLayerLists();
     this.hits.length=0;
     this._frameId++;
+    var realW=this.w,realH=this.h,realVW=this._vw,realVH=this._vh;
+    var margin=this._viewMargin||0;
+    var tilt=this._tiltParams(realH);
+    var ctx=viewCtx,fw=0,fh=0;
+    if(tilt){
+      // Tilted frame: draw the flat map into a larger off-screen buffer first.
+      fw=Math.round(realW*TILT_FLAT_W);fh=Math.round(realH*TILT_FLAT_H);
+      var fdpr=this.dpr||1;
+      var tcw=Math.round((fw+3*margin)*fdpr),tch=Math.round((fh+3*margin)*fdpr);
+      if(!this._tiltCanvas){
+        this._tiltCanvas=document.createElement('canvas');
+        try{this._tiltCtx=this._tiltCanvas.getContext('2d',{alpha:false})||this._tiltCanvas.getContext('2d');}
+        catch(e){this._tiltCtx=this._tiltCanvas.getContext('2d');}
+      }
+      if(this._tiltCanvas.width!==tcw||this._tiltCanvas.height!==tch){this._tiltCanvas.width=tcw;this._tiltCanvas.height=tch;}
+      ctx=this._tiltCtx;
+      this.w=fw;this.h=fh;this._vw=fw+2*margin;this._vh=fh+2*margin;
+      this._panState.valid=false;
+    }
     var self=this,w=this.w,h=this.h,halfW=w/2,halfH=h/2;
-    var margin=this._viewMargin||0,vw=this._vw||w,vh=this._vh||h;
+    var vw=this._vw||w,vh=this._vh||h;
+    function toScreenPoint(x,y){
+      if(!tilt)return {x:x,y:y};
+      var f=tiltForward(tilt,x-fw/2,y-fh/2);
+      return {x:realW/2+f.x,y:realH/2+f.y};
+    }
     var minVX=-margin,minVY=-margin,maxVX=w+margin,maxVY=h+margin;
     var zoom=this.zoom,worldN=512*Math.pow(2,zoom);
     var centerW=worldWithN(this.center,worldN);
@@ -2583,7 +2742,7 @@
         }
         if(g.type==='Point'&&(l.type==='circle'||l.type==='symbol')){
           var q={x:pointX,y:pointY};
-          if(q.x>=-50&&q.y>=-50&&q.x<=w+50&&q.y<=h+50)self.hits.push({layer:l.id,point:q,feature:f});
+          if(q.x>=-50&&q.y>=-50&&q.x<=w+50&&q.y<=h+50)self.hits.push({layer:l.id,point:toScreenPoint(q.x,q.y),feature:f});
           if(l.type==='circle'){
             var radius=Number(p['circle-radius'])||5;ctx.beginPath();ctx.arc(q.x,q.y,radius,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
             if(p['circle-stroke-width']){ctx.strokeStyle=expr(p['circle-stroke-color'],props,zoom,0)||'#fff';ctx.lineWidth=p['circle-stroke-width'];ctx.stroke();}
@@ -2631,11 +2790,20 @@
   }
 }
     var pOverlays=performance.now();
-    function markerProj(pt){return projWorld(worldPtFor(pt,worldN));}
+    function markerProj(pt){
+      var pf=projWorld(worldPtFor(pt,worldN));
+      if(!tilt)return pf;
+      var f=tiltForward(tilt,pf.x-fw/2,pf.y-fh/2);
+      return {x:realW/2+f.x,y:realH/2+f.y};
+    }
+    if(tilt){
+      this.w=realW;this.h=realH;this._vw=realVW;this._vh=realVH;
+      this._paintTilt(viewCtx,tilt,realW,realH,margin,(this.dpr||1),fw,fh);
+    }
     for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(markerProj);
     // A partially refined bitmap frame is still a coherent compositor surface.
     // Keep it pannable; schedule the remaining tile work only after interaction.
-    this._glide.valid=!this._pinching;
+    this._glide.valid=!this._pinching&&!tilt;
     this._glide.zoom=zoom;this._glide.bearing=bearing;this._glide.styleVersion=this._styleVersion;
     this._glide.centerX=centerW.x;this._glide.centerY=centerW.y;this._glide.margin=margin;
     this._glide.dx=0;this._glide.dy=0;
