@@ -120,11 +120,20 @@
       --r: 0.875rem;
       --ui-edge: clamp(0.5rem, 2.5vw, 1rem);
       --ui-gap: clamp(0.375rem, 1.7vw, 0.625rem);
-      --search-height: clamp(2.75rem, 12vw, 3.125rem);
-      --poi-strip-height: clamp(2rem, 9vw, 2.375rem);
+      --search-height: calc(clamp(2.75rem, 12vw, 3.125rem) * var(--search-ui-scale));
+      --poi-strip-height: calc(clamp(2rem, 9vw, 2.375rem) * var(--search-ui-scale));
       --app-top: max(env(safe-area-inset-top, 0px), var(--ui-edge));
       --ui-scale: 1;
       --text-scale: 1;
+      --global-text-scale: 1;
+      --routing-text-scale: 1;
+      --ui-text-scale: 1;
+      --dialog-text-scale: 1;
+      --map-controls-zoom: 1;
+      --search-ui-scale: 1;
+      --routing-ui-zoom: 1;
+      --menu-ui-zoom: 1;
+      --dialog-ui-zoom: 1;
       --ui-base-font: clamp(14px, calc(13px + 0.5vw), 18px);
       font-size: clamp(11px, calc(var(--ui-base-font) * var(--ui-scale)), 22px);
       font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
@@ -764,15 +773,31 @@
     }
 
     @keyframes map-location-pulse {
-      0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .55), 0 0 .25rem rgba(15, 23, 42, .55); }
-      70% { box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55); }
-      100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55); }
+      0% {
+        box-shadow: 0 0 0 0 rgba(37, 99, 235, .55), 0 0 .25rem rgba(15, 23, 42, .55);
+      }
+
+      70% {
+        box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55);
+      }
+
+      100% {
+        box-shadow: 0 0 0 0 rgba(37, 99, 235, 0), 0 0 .25rem rgba(15, 23, 42, .55);
+      }
     }
 
     @keyframes geolocate-halo-pulse {
-      0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .55); }
-      70% { box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+      0% {
+        box-shadow: 0 0 0 0 rgba(37, 99, 235, .55);
+      }
+
+      70% {
+        box-shadow: 0 0 0 .75rem rgba(37, 99, 235, 0);
+      }
+
+      100% {
+        box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+      }
     }
 
     #map-controls #btn-geolocate.active {
@@ -1533,9 +1558,15 @@
     }
 
     .customize-actions {
+      position: sticky;
+      bottom: 0;
+      z-index: 3;
       display: flex;
       gap: 0.5rem;
-      margin-top: 0.25rem;
+      margin-top: auto;
+      padding: 0.625rem 0 0.125rem;
+      border-top: 0.0625rem solid var(--c-border);
+      background: var(--c-surface);
     }
 
     .customize-actions button {
@@ -1613,6 +1644,53 @@
       height: 1.25rem;
       margin: 0.125rem 0 0;
       accent-color: var(--c-accent2);
+    }
+
+    .setting-group {
+      margin-top: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 0.0625rem solid var(--c-border);
+    }
+
+    .setting-group h4 {
+      margin: 0 0 0.5rem;
+      font-size: calc(0.8125rem * var(--text-scale));
+    }
+
+    .setting-item {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .checkbox-label {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: calc(0.8125rem * var(--text-scale));
+      cursor: pointer;
+    }
+
+    .checkbox-label input {
+      width: 1.125rem;
+      height: 1.125rem;
+      margin: 0;
+      accent-color: var(--c-accent2);
+    }
+
+    .setting-hint {
+      color: var(--c-muted);
+      font-size: calc(0.6875rem * var(--text-scale));
+      line-height: 1.4;
+    }
+
+    .setting-item select {
+      padding: 0.375rem 0.5rem;
+      border: 0.0625rem solid var(--c-border);
+      border-radius: 0.375rem;
+      background: var(--c-bg);
+      color: inherit;
+      font-size: calc(0.8125rem * var(--text-scale));
     }
 
     #ui-settings-save {
@@ -2581,8 +2659,8 @@
       line-height: 1;
     }
 
-    .menu-action > span[data-menu-label],
-    #data-collection-menu-btn > span:not(.menu-item-icon) {
+    .menu-action>span[data-menu-label],
+    #data-collection-menu-btn>span:not(.menu-item-icon) {
       white-space: nowrap;
     }
 
@@ -3886,6 +3964,133 @@
       max-width: 32rem;
       max-height: 82vh;
       box-sizing: border-box;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .ui-group-title {
+      margin: 0.875rem 0 0;
+      padding-top: 0.5rem;
+      border-top: 0.0625rem solid var(--c-border);
+      font-size: calc(0.8125rem * var(--text-scale));
+    }
+
+    /* Partial text sizes: each group scales on top of the global text size. */
+    #routing-panel,
+    #trip-sheet {
+      --text-scale: calc(var(--global-text-scale) * var(--routing-text-scale));
+    }
+
+    #topbar,
+    #main-menu,
+    #lang-menu,
+    #fav-panel,
+    #bus-panel,
+    #Ligne-panel,
+    #panel,
+    #coord-picker-panel {
+      --text-scale: calc(var(--global-text-scale) * var(--ui-text-scale));
+    }
+
+    #customize-modal,
+    #customize-ui-modal,
+    #save-modal,
+    #route-cancel-modal,
+    #list-delete-modal,
+    #toast,
+    #data-collection-panel {
+      --text-scale: calc(var(--global-text-scale) * var(--dialog-text-scale));
+    }
+
+    /* Partial interface sizes. */
+    #map-controls,
+    #ui-toggle-btn {
+      zoom: var(--map-controls-zoom);
+    }
+
+    #trip-sheet,
+    #routing-panel,
+    #bus-panel,
+    #Ligne-panel,
+    #panel {
+      zoom: var(--routing-ui-zoom);
+    }
+
+    /* Keep zoomed fixed/full-width boxes inside the screen. */
+    #trip-sheet {
+      right: auto;
+      width: calc(100vw / var(--routing-ui-zoom));
+      max-height: calc(min(70dvh, 44rem) / var(--routing-ui-zoom));
+    }
+
+    #routing-panel {
+      right: auto;
+      width: calc((100vw - 2 * var(--ui-edge)) / var(--routing-ui-zoom));
+      max-height: calc(min(56dvh, 36rem) / var(--routing-ui-zoom));
+    }
+
+    #panel {
+      width: calc(100vw / var(--routing-ui-zoom));
+      max-height: calc(min(76dvh, 44rem) / var(--routing-ui-zoom));
+    }
+
+    #main-menu,
+    #lang-menu,
+    #fav-panel {
+      zoom: var(--menu-ui-zoom);
+    }
+
+    #main-menu {
+      width: calc(min(15rem, 88vw) / var(--menu-ui-zoom));
+      max-width: calc(88vw / var(--menu-ui-zoom));
+      max-height: calc(min(82dvh, 40rem) / var(--menu-ui-zoom));
+    }
+
+    #fav-panel {
+      width: calc(min(22.5rem, 85vw) / var(--menu-ui-zoom));
+      max-width: calc(85vw / var(--menu-ui-zoom));
+    }
+
+    #customize-content,
+    #customize-ui-content,
+    #save-modal-content,
+    .route-cancel-dialog {
+      zoom: var(--dialog-ui-zoom);
+    }
+
+    #customize-content {
+      width: calc(min(100vw - 2rem, 32rem) / var(--dialog-ui-zoom));
+      max-height: calc(82vh / var(--dialog-ui-zoom));
+    }
+
+    #customize-ui-content {
+      width: calc(min(100vw - 2rem, 28.75rem) / var(--dialog-ui-zoom));
+      max-height: calc(min(82vh, 45rem) / var(--dialog-ui-zoom));
+    }
+
+    #save-modal-content {
+      width: calc(min(100vw - 2rem, 31.25rem) / var(--dialog-ui-zoom));
+      max-height: calc(80vh / var(--dialog-ui-zoom));
+    }
+
+    .route-cancel-dialog {
+      width: calc(min(100vw - 2rem, 23.75rem) / var(--dialog-ui-zoom));
+    }
+
+    /* ── Tap flash on buttons ──────────────────────────────────────────── */
+    .tap-flash {
+      animation: tap-flash 0.24s ease-out;
+    }
+
+    @keyframes tap-flash {
+      0% {
+        box-shadow: inset 0 0 0 999px rgba(129, 140, 248, .35);
+        filter: brightness(1.25);
+      }
+      100% {
+        box-shadow: inset 0 0 0 999px rgba(129, 140, 248, 0);
+        filter: brightness(1);
+      }
     }
   </style>
 </head>
@@ -3984,26 +4189,105 @@
   </div>
 
   <div id="customize-ui-modal" aria-hidden="true">
-    <section id="customize-ui-content" role="dialog" aria-modal="true" aria-labelledby="customize-ui-title">
+    <section id="customize-ui-content" role="dialog" aria-modal="true" aria-labelledby="customize-ui-title" tabindex="-1">
       <h3 id="customize-ui-title" data-dialog-label="customize_ui_title">Customize UI</h3>
       <p data-dialog-label="customize_ui_help">Adjust interface and text size, or turn on dark mode.</p>
+      <h4 class="ui-group-title" data-dialog-label="group_text_size">Text size</h4>
+      <label class="ui-setting" for="text-size-range">
+        <span class="ui-setting-head"><span data-dialog-label="text_size">All text</span><output id="text-size-value"
+            for="text-size-range">100%</output></span>
+        <input id="text-size-range" type="range" min="80" max="140" step="5" value="100">
+        <small data-dialog-label="text_size_help">Changes text size without changing panel dimensions.</small>
+      </label>
+      <label class="ui-setting" for="map-text-range">
+        <span class="ui-setting-head"><span data-dialog-label="map_text_size">Map labels</span><output id="map-text-value"
+            for="map-text-range">100%</output></span>
+        <input id="map-text-range" type="range" min="70" max="180" step="5" value="100">
+        <small data-dialog-label="map_text_size_help">Changes the size of street names and place names on the map.</small>
+      </label>
+      <label class="ui-setting" for="routing-text-range">
+        <span class="ui-setting-head"><span data-dialog-label="routing_text_size">Routing panel text</span><output id="routing-text-value"
+            for="routing-text-range">100%</output></span>
+        <input id="routing-text-range" type="range" min="75" max="150" step="5" value="100">
+        <small data-dialog-label="routing_text_size_help">Changes the text size in the route results and route panel.</small>
+      </label>
+      <label class="ui-setting" for="ui-text-range">
+        <span class="ui-setting-head"><span data-dialog-label="ui_text_size">Search, menus &amp; panels text</span><output id="ui-text-value"
+            for="ui-text-range">100%</output></span>
+        <input id="ui-text-range" type="range" min="75" max="150" step="5" value="100">
+        <small data-dialog-label="ui_text_size_help">Changes the text size in search, menus and side panels.</small>
+      </label>
+      <label class="ui-setting" for="dialog-text-range">
+        <span class="ui-setting-head"><span data-dialog-label="dialog_text_size">Settings &amp; dialog text</span><output id="dialog-text-value"
+            for="dialog-text-range">100%</output></span>
+        <input id="dialog-text-range" type="range" min="75" max="140" step="5" value="100">
+        <small data-dialog-label="dialog_text_size_help">Changes the text size in settings and other dialogs.</small>
+      </label>
+      <h4 class="ui-group-title" data-dialog-label="group_interface_size">Interface size</h4>
       <label class="ui-setting" for="ui-size-range">
-        <span class="ui-setting-head"><span data-dialog-label="ui_size">Interface size</span><output id="ui-size-value"
+        <span class="ui-setting-head"><span data-dialog-label="ui_size">All interface</span><output id="ui-size-value"
             for="ui-size-range">100%</output></span>
         <input id="ui-size-range" type="range" min="80" max="125" step="5" value="100">
         <small data-dialog-label="ui_size_help">Scales buttons, panels, spacing, and other interface elements.</small>
       </label>
-      <label class="ui-setting" for="text-size-range">
-        <span class="ui-setting-head"><span data-dialog-label="text_size">Text size</span><output id="text-size-value"
-            for="text-size-range">100%</output></span>
-        <input id="text-size-range" type="range" min="80" max="140" step="5" value="100">
-        <small data-dialog-label="text_size_help">Changes text size without changing panel dimensions.</small>
+      <label class="ui-setting" for="map-controls-range">
+        <span class="ui-setting-head"><span data-dialog-label="map_controls_size">Map buttons</span><output id="map-controls-value"
+            for="map-controls-range">100%</output></span>
+        <input id="map-controls-range" type="range" min="75" max="140" step="5" value="100">
+        <small data-dialog-label="map_controls_size_help">Changes the size of the compass, zoom and location buttons.</small>
+      </label>
+      <label class="ui-setting" for="search-ui-range">
+        <span class="ui-setting-head"><span data-dialog-label="search_ui_size">Search bar &amp; categories</span><output id="search-ui-value"
+            for="search-ui-range">100%</output></span>
+        <input id="search-ui-range" type="range" min="75" max="150" step="5" value="100">
+        <small data-dialog-label="search_ui_size_help">Changes the height of the search bar and the category row.</small>
+      </label>
+      <label class="ui-setting" for="routing-ui-range">
+        <span class="ui-setting-head"><span data-dialog-label="routing_ui_size">Bottom panels</span><output id="routing-ui-value"
+            for="routing-ui-range">100%</output></span>
+        <input id="routing-ui-range" type="range" min="75" max="130" step="5" value="100">
+        <small data-dialog-label="routing_ui_size_help">Scales the route sheet and other panels at the bottom of the map.</small>
+      </label>
+      <label class="ui-setting" for="menu-ui-range">
+        <span class="ui-setting-head"><span data-dialog-label="menu_ui_size">Menus &amp; saved panel</span><output id="menu-ui-value"
+            for="menu-ui-range">100%</output></span>
+        <input id="menu-ui-range" type="range" min="75" max="140" step="5" value="100">
+        <small data-dialog-label="menu_ui_size_help">Scales the main menu and the saved locations panel.</small>
+      </label>
+      <label class="ui-setting" for="dialog-ui-range">
+        <span class="ui-setting-head"><span data-dialog-label="dialog_ui_size">Settings dialogs</span><output id="dialog-ui-value"
+            for="dialog-ui-range">100%</output></span>
+        <input id="dialog-ui-range" type="range" min="75" max="140" step="5" value="100">
+        <small data-dialog-label="dialog_ui_size_help">Scales the settings and other dialog windows.</small>
       </label>
       <label class="ui-setting ui-setting-toggle">
         <span class="ui-setting-copy"><span data-dialog-label="dark_mode">Dark mode</span><br><small
             data-dialog-label="dark_mode_help">Darkens the app panels, fields, and surfaces.</small></span>
         <input id="dark-mode-toggle" type="checkbox" aria-label="Dark mode">
       </label>
+      <!-- Developer tools -->
+      <div class="setting-group">
+        <h4>Developer Tools</h4>
+        <div class="setting-item">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-test-fallback" />
+            <span>Test Fallback Map (Canvas)</span>
+          </label>
+          <span class="setting-hint">Forces the app to use the 2D Canvas fallback map instead of WebGL, even if WebGL is
+            supported. Useful for testing performance.</span>
+        </div>
+        <div class="setting-item" style="margin-top: 0.75rem;">
+          <label for="setting-canvas-resolution">Fallback map resolution</label>
+          <select id="setting-canvas-resolution">
+            <option value="1">Low (1x, fastest)</option>
+            <option value="1.5">Medium (1.5x)</option>
+            <option value="2">High (2x)</option>
+            <option value="3">Max (device, up to 3x)</option>
+          </select>
+          <span class="setting-hint">Higher resolution gives sharper text and lines, but slower scrolling. Limited by the
+            phone's own pixel ratio.</span>
+        </div>
+      </div>
       <div class="customize-actions">
         <button id="ui-settings-save" type="button" data-dialog-label="ui_save">Save</button>
         <button id="ui-settings-reset" type="button" data-dialog-label="ui_reset">Defaults</button>
@@ -4751,10 +5035,30 @@
         customize_ui: 'Personnaliser l’interface',
         customize_ui_title: 'Personnaliser l’interface',
         customize_ui_help: 'Réglez la taille des éléments et du texte, ou activez le mode sombre.',
-        ui_size: 'Taille de l’interface',
+        ui_size: 'Toute l’interface',
         ui_size_help: 'Agrandit ou réduit les boutons, panneaux et espaces.',
-        text_size: 'Taille du texte',
+        text_size: 'Tout le texte',
         text_size_help: 'Ajuste le texte sans modifier la taille des panneaux.',
+        group_text_size: 'Taille du texte',
+        map_text_size: 'Étiquettes de la carte',
+        map_text_size_help: 'Modifie la taille des noms de rues et de lieux sur la carte.',
+        routing_text_size: 'Texte du panneau d’itinéraire',
+        routing_text_size_help: 'Modifie la taille du texte dans les résultats et le panneau d’itinéraire.',
+        ui_text_size: 'Texte recherche, menus et panneaux',
+        ui_text_size_help: 'Modifie la taille du texte dans la recherche, les menus et les panneaux latéraux.',
+        dialog_text_size: 'Texte des réglages et dialogues',
+        dialog_text_size_help: 'Modifie la taille du texte dans les réglages et autres dialogues.',
+        group_interface_size: 'Taille de l’interface',
+        map_controls_size: 'Boutons de la carte',
+        map_controls_size_help: 'Modifie la taille des boutons boussole, zoom et position.',
+        search_ui_size: 'Barre de recherche et catégories',
+        search_ui_size_help: 'Modifie la hauteur de la barre de recherche et de la ligne de catégories.',
+        routing_ui_size: 'Panneaux du bas',
+        routing_ui_size_help: 'Agrandit ou réduit la fiche d’itinéraire et les autres panneaux du bas.',
+        menu_ui_size: 'Menus et panneau des lieux',
+        menu_ui_size_help: 'Agrandit ou réduit le menu principal et le panneau des lieux enregistrés.',
+        dialog_ui_size: 'Fenêtres de réglage',
+        dialog_ui_size_help: 'Agrandit ou réduit les fenêtres de réglage et autres dialogues.',
         dark_mode: 'Mode sombre',
         dark_mode_help: 'Assombrit les panneaux, champs et surfaces de l’application.',
         ui_save: 'Enregistrer',
@@ -4922,10 +5226,30 @@
         customize_ui: 'تخصيص الواجهة',
         customize_ui_title: 'تخصيص الواجهة',
         customize_ui_help: 'غيّر حجم عناصر الواجهة والنص أو فعّل الوضع الداكن.',
-        ui_size: 'حجم الواجهة',
+        ui_size: 'كل الواجهة',
         ui_size_help: 'يكبّر أو يصغّر الأزرار واللوحات والمسافات.',
-        text_size: 'حجم النص',
+        text_size: 'كل النصوص',
         text_size_help: 'يغيّر حجم النص دون تغيير حجم اللوحات.',
+        group_text_size: 'حجم النص',
+        map_text_size: 'تسميات الخريطة',
+        map_text_size_help: 'يغيّر حجم أسماء الشوارع والأماكن على الخريطة.',
+        routing_text_size: 'نص لوحة المسار',
+        routing_text_size_help: 'يغيّر حجم النص في نتائج المسار ولوحة المسار.',
+        ui_text_size: 'نص البحث والقوائم واللوحات',
+        ui_text_size_help: 'يغيّر حجم النص في البحث والقوائم واللوحات الجانبية.',
+        dialog_text_size: 'نص الإعدادات والنوافذ',
+        dialog_text_size_help: 'يغيّر حجم النص في الإعدادات والنوافذ الأخرى.',
+        group_interface_size: 'حجم الواجهة',
+        map_controls_size: 'أزرار الخريطة',
+        map_controls_size_help: 'يغيّر حجم أزرار البوصلة والتكبير والموقع.',
+        search_ui_size: 'شريط البحث والفئات',
+        search_ui_size_help: 'يغيّر ارتفاع شريط البحث وصف الفئات.',
+        routing_ui_size: 'اللوحات السفلية',
+        routing_ui_size_help: 'يكبّر أو يصغّر لوحة المسار واللوحات السفلية الأخرى.',
+        menu_ui_size: 'القوائم ولوحة المحفوظات',
+        menu_ui_size_help: 'يكبّر أو يصغّر القائمة الرئيسية ولوحة الأماكن المحفوظة.',
+        dialog_ui_size: 'نوافذ الإعدادات',
+        dialog_ui_size_help: 'يكبّر أو يصغّر نوافذ الإعدادات والنوافذ الأخرى.',
         dark_mode: 'الوضع الداكن',
         dark_mode_help: 'يجعل اللوحات والحقول وخلفيات التطبيق داكنة.',
         ui_save: 'حفظ',
@@ -5078,10 +5402,30 @@
         customize_ui: 'Customize UI',
         customize_ui_title: 'Customize UI',
         customize_ui_help: 'Adjust interface and text size, or turn on dark mode.',
-        ui_size: 'Interface size',
+        ui_size: 'All interface',
         ui_size_help: 'Scales buttons, panels, spacing, and other interface elements.',
-        text_size: 'Text size',
+        text_size: 'All text',
         text_size_help: 'Changes text size without changing panel dimensions.',
+        group_text_size: 'Text size',
+        map_text_size: 'Map labels',
+        map_text_size_help: 'Changes the size of street names and place names on the map.',
+        routing_text_size: 'Routing panel text',
+        routing_text_size_help: 'Changes the text size in the route results and route panel.',
+        ui_text_size: 'Search, menus & panels text',
+        ui_text_size_help: 'Changes the text size in search, menus and side panels.',
+        dialog_text_size: 'Settings & dialog text',
+        dialog_text_size_help: 'Changes the text size in settings and other dialogs.',
+        group_interface_size: 'Interface size',
+        map_controls_size: 'Map buttons',
+        map_controls_size_help: 'Changes the size of the compass, zoom and location buttons.',
+        search_ui_size: 'Search bar & categories',
+        search_ui_size_help: 'Changes the height of the search bar and the category row.',
+        routing_ui_size: 'Bottom panels',
+        routing_ui_size_help: 'Scales the route sheet and other panels at the bottom of the map.',
+        menu_ui_size: 'Menus & saved panel',
+        menu_ui_size_help: 'Scales the main menu and the saved locations panel.',
+        dialog_ui_size: 'Settings dialogs',
+        dialog_ui_size_help: 'Scales the settings and other dialog windows.',
         dark_mode: 'Dark mode',
         dark_mode_help: 'Darkens the app panels, fields, and surfaces.',
         ui_save: 'Save',
@@ -5154,6 +5498,30 @@
       );
     }
     const UI_PREFERENCES_KEY = 'atlas_ui_preferences';
+    const FORCE_CANVAS_KEY = 'atlas_force_canvas';
+    const ATLAS_DEBUG_TAG = 'AtlasPrefs';
+    let _lastPersistedPrefs = null;
+    // Temporary diagnostics: every line starts with [AtlasPrefs] so it is easy
+    // to find in logcat (Capacitor prints console.log as "Capacitor/Console").
+    function atlasDebug(message, data) {
+      let extra = '';
+      if (data !== undefined) {
+        try { extra = ' ' + JSON.stringify(data); } catch (_) { extra = ' ' + String(data); }
+      }
+      try { console.log('[' + ATLAS_DEBUG_TAG + '] ' + message + extra); } catch (_) { }
+    }
+    const CANVAS_RESOLUTION_KEY = 'atlas_canvas_resolution';
+    const CANVAS_RESOLUTION_DEFAULT = 2;
+    function isForceCanvasEnabled() {
+      try { return localStorage.getItem(FORCE_CANVAS_KEY) === '1'; } catch (_) { return false; }
+    }
+    function readCanvasResolution() {
+      try {
+        const value = Number(localStorage.getItem(CANVAS_RESOLUTION_KEY));
+        if (value === 1 || value === 1.5 || value === 2 || value === 3) return value;
+      } catch (_) { }
+      return CANVAS_RESOLUTION_DEFAULT;
+    }
     function normalizeUiPreferences(prefs = {}) {
       const bounded = (value, min, max, fallback) => {
         const number = Number(value);
@@ -5162,24 +5530,114 @@
       return {
         uiScale: bounded(prefs.uiScale, 0.8, 1.25, 1),
         textScale: bounded(prefs.textScale, 0.8, 1.4, 1),
-        darkMode: prefs.darkMode === true
+        mapTextScale: bounded(prefs.mapTextScale, 0.7, 1.8, 1),
+        routingTextScale: bounded(prefs.routingTextScale, 0.75, 1.5, 1),
+        uiTextScale: bounded(prefs.uiTextScale, 0.75, 1.5, 1),
+        dialogTextScale: bounded(prefs.dialogTextScale, 0.75, 1.4, 1),
+        mapControlsScale: bounded(prefs.mapControlsScale, 0.75, 1.4, 1),
+        searchUiScale: bounded(prefs.searchUiScale, 0.75, 1.5, 1),
+        routingUiScale: bounded(prefs.routingUiScale, 0.75, 1.3, 1),
+        menuUiScale: bounded(prefs.menuUiScale, 0.75, 1.4, 1),
+        dialogUiScale: bounded(prefs.dialogUiScale, 0.75, 1.4, 1),
+        darkMode: prefs.darkMode === true,
+        forceCanvas: prefs.forceCanvas === true
       };
     }
-    function readUiPreferences() {
-      try { return normalizeUiPreferences(JSON.parse(localStorage.getItem(UI_PREFERENCES_KEY) || '{}')); }
-      catch (_) { return normalizeUiPreferences(); }
+    function readUiPreferences(debugSource) {
+      try {
+        const raw = localStorage.getItem(UI_PREFERENCES_KEY);
+        const prefs = normalizeUiPreferences(JSON.parse(raw || '{}'));
+        if (debugSource) atlasDebug('read at ' + debugSource + ' raw=' + JSON.stringify(raw), prefs);
+        return prefs;
+      } catch (e) {
+        atlasDebug('read failed at ' + (debugSource || '?') + ': ' + (e && e.message));
+        return normalizeUiPreferences();
+      }
+    }
+    // Scale the text-size layout property of every map symbol layer. The
+    // original sizes are kept, so the user can change the slider any number
+    // of times without the values drifting.
+    const _mapTextBaseSizes = {};
+    let _applyingMapTextScale = false;
+    function scaledMapTextSize(base, scale) {
+      if (typeof base === 'number') return base * scale;
+      if (Array.isArray(base) && base[0] === 'interpolate') {
+        // ['interpolate', interp, ['zoom'], z1, v1, z2, v2, ...]
+        const out = base.slice();
+        for (let i = 4; i < out.length; i += 2) {
+          if (typeof out[i] === 'number') out[i] = out[i] * scale;
+        }
+        return out;
+      }
+      if (base && typeof base === 'object' && Array.isArray(base.stops)) {
+        const out = ['interpolate', ['exponential', base.base || 1], ['zoom']];
+        base.stops.forEach(s => out.push(s[0], typeof s[1] === 'number' ? s[1] * scale : s[1]));
+        return out;
+      }
+      return base;
+    }
+    function applyMapTextScale() {
+      if (_applyingMapTextScale) return;
+      let currentMap = null;
+      try { currentMap = map; } catch (_) { currentMap = null; }
+      if (!currentMap) return;
+      let layers = null;
+      try {
+        if (Array.isArray(currentMap.layers)) layers = currentMap.layers;
+        else if (currentMap.getStyle) layers = (currentMap.getStyle() || {}).layers;
+      } catch (_) { layers = null; }
+      if (!layers) return;
+      const scale = readUiPreferences().mapTextScale;
+      _applyingMapTextScale = true;
+      let symbolLayers = 0, changedLayers = 0;
+      try {
+        layers.forEach(layer => {
+          if (!layer || layer.type !== 'symbol') return;
+          symbolLayers++;
+          let value;
+          try { value = currentMap.getLayoutProperty(layer.id, 'text-size'); } catch (_) { value = undefined; }
+          if (value === undefined) return;
+          if (_mapTextBaseSizes[layer.id] === undefined) _mapTextBaseSizes[layer.id] = value;
+          const scaled = scaledMapTextSize(_mapTextBaseSizes[layer.id], scale);
+          if (JSON.stringify(value) !== JSON.stringify(scaled)) {
+            try { currentMap.setLayoutProperty(layer.id, 'text-size', scaled); changedLayers++; } catch (_) { }
+          }
+        });
+      } finally { _applyingMapTextScale = false; }
+      atlasDebug('map text scale=' + scale + ' layers=' + layers.length +
+        ' symbolLayers=' + symbolLayers + ' changed=' + changedLayers + ' mapType=' +
+        (currentMap.getStyle ? 'maplibre' : 'canvas'));
     }
     function applyUiPreferences(prefs, persist = false) {
       const normalized = normalizeUiPreferences(prefs);
       const root = document.documentElement;
       root.style.setProperty('--ui-scale', String(normalized.uiScale));
       root.style.setProperty('--text-scale', String(normalized.textScale));
+      root.style.setProperty('--global-text-scale', String(normalized.textScale));
+      root.style.setProperty('--routing-text-scale', String(normalized.routingTextScale));
+      root.style.setProperty('--ui-text-scale', String(normalized.uiTextScale));
+      root.style.setProperty('--dialog-text-scale', String(normalized.dialogTextScale));
+      root.style.setProperty('--map-controls-zoom', String(normalized.mapControlsScale));
+      root.style.setProperty('--search-ui-scale', String(normalized.searchUiScale));
+      root.style.setProperty('--routing-ui-zoom', String(normalized.routingUiScale));
+      root.style.setProperty('--menu-ui-zoom', String(normalized.menuUiScale));
+      root.style.setProperty('--dialog-ui-zoom', String(normalized.dialogUiScale));
       const baseFont = Math.max(14, Math.min(18, 13 + window.innerWidth * 0.005));
       root.style.fontSize = Math.max(11, Math.min(22, baseFont * normalized.uiScale)) + 'px';
       root.classList.toggle('dark-mode', normalized.darkMode);
       applyMapTheme(normalized.darkMode ? 'dark' : 'light');
+      applyMapTextScale();
       if (persist) {
-        try { localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(normalized)); } catch (_) { }
+        const json = JSON.stringify(normalized);
+        try {
+          localStorage.setItem(UI_PREFERENCES_KEY, json);
+          _lastPersistedPrefs = normalized;
+          let readBack = null;
+          try { readBack = localStorage.getItem(UI_PREFERENCES_KEY); } catch (_) { }
+          atlasDebug('saved ok readBack=' + (readBack === json ? 'match' : String(readBack)));
+        } catch (e) {
+          atlasDebug('save FAILED: ' + (e && e.name) + ' ' + (e && e.message));
+        }
       }
       return normalized;
     }
@@ -5354,7 +5812,7 @@
     }
 
     // ── PMTILES RANGE FETCH POLYFILL (STABLE, MULTI-FILE) ──────────────────────
-      // Cache the local vector PMTiles archive separately by URL.
+    // Cache the local vector PMTiles archive separately by URL.
     const _fileCaches = {};
     const _fetchPromises = {};
     const _origFetch = window.fetch;
@@ -5513,6 +5971,7 @@
           });
         }
         _placeLabelsReady = true;
+        applyMapTextScale();
         if (HIDE_TILE_POI_LABELS_IN_ARABIC) applyMapLabelLanguage(LANG);
       } catch (e) { dbg('⚠️ place labels: ' + e.message); }
     }
@@ -5808,6 +6267,7 @@
           try {
             const q = new URLSearchParams(location.search).get('renderer');
             if (q === 'canvas' || q === 'gl') return { renderer: q, why: 'address ?renderer=' + q };
+            if (isForceCanvasEnabled()) return { renderer: 'canvas', why: 'setting: Test Fallback Map' };
             const saved = JSON.parse(localStorage.getItem('atlas_renderer') || 'null');
             if (saved && saved.renderer === 'canvas' && saved.ua === navigator.userAgent) return { renderer: 'canvas', why: 'remembered: ' + saved.reason };
             const sess = sessionStorage.getItem('atlas_renderer_session');
@@ -5901,6 +6361,56 @@
             if (!window.__atlasMapLoaded) window.atlasFallBackToCanvas('map did not load within 25 s', false);
           }, 25000);
         }
+        if (window.maplibregl !== window.atlasCanvasGL) {
+          // Same edge limits as the 2D fallback: keep the rotated view inside
+          // maxBounds and turn rotation off while zoomed out, so the map never
+          // shows space beyond its tile square.
+          const edgeW = 9.9002871, edgeS = 36.6377205, edgeE = 10.4160749, edgeN = 37.113771;
+          const mercX = lng => (lng + 180) / 360;
+          const mercY = lat => { const s = Math.sin(lat * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+          const nw0 = { x: mercX(edgeW), y: mercY(edgeN) }, se0 = { x: mercX(edgeE), y: mercY(edgeS) };
+          const bw0 = Math.max(1e-9, se0.x - nw0.x), bh0 = Math.max(1e-9, se0.y - nw0.y);
+          const canRotate = (zoom, w, h) => {
+            if (!w || !h) return true;
+            const world = 512 * Math.pow(2, zoom);
+            const need = (w + h) / Math.SQRT2 * 1.12;
+            return bw0 * world >= need && bh0 * world >= need;
+          };
+          let edgeBusy = false;
+          const applyEdgeLimits = () => {
+            if (edgeBusy) return;
+            const cv = map.getCanvas && map.getCanvas();
+            if (!cv) return;
+            const w = cv.clientWidth, h = cv.clientHeight;
+            if (!w || !h) return;
+            const zoom = map.getZoom();
+            const rawBearing = ((map.getBearing() % 360) + 360) % 360;
+            const rotateOk = canRotate(zoom, w, h);
+            if (map.touchZoomRotate) {
+              if (rotateOk) { if (map.touchZoomRotate.enableRotation) map.touchZoomRotate.enableRotation(); }
+              else if (map.touchZoomRotate.disableRotation) map.touchZoomRotate.disableRotation();
+            }
+            edgeBusy = true;
+            if (!rotateOk && rawBearing !== 0) map.setBearing(0);
+            const bearing = rotateOk ? rawBearing : 0;
+            const r = bearing * Math.PI / 180, world = 512 * Math.pow(2, zoom);
+            const ex = (w * Math.abs(Math.cos(r)) + h * Math.abs(Math.sin(r))) / 2 / world;
+            const ey = (w * Math.abs(Math.sin(r)) + h * Math.abs(Math.cos(r))) / 2 / world;
+            const c = map.getCenter(), px = mercX(c.lng), py = mercY(c.lat);
+            const minX = nw0.x + ex, maxX = se0.x - ex, minY = nw0.y + ey, maxY = se0.y - ey;
+            const nx = minX <= maxX ? Math.max(minX, Math.min(maxX, px)) : (nw0.x + se0.x) / 2;
+            const ny = minY <= maxY ? Math.max(minY, Math.min(maxY, py)) : (nw0.y + se0.y) / 2;
+            if (Math.abs(nx - px) > 1e-12 || Math.abs(ny - py) > 1e-12) {
+              map.setCenter([nx * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * ny))) * 180 / Math.PI]);
+            }
+            edgeBusy = false;
+          };
+          map.on('move', applyEdgeLimits);
+          map.on('zoom', applyEdgeLimits);
+          map.on('rotate', applyEdgeLimits);
+          map.on('resize', applyEdgeLimits);
+          applyEdgeLimits();
+        }
         map.on('load', () => {
           window.__atlasMapLoaded = true;
           if (window.atlasHideBootError) window.atlasHideBootError();
@@ -5912,6 +6422,7 @@
           schedulePOIMarkerRefresh(80);
           ensurePlaceLabelLayer();                      // places.json may have finished loading before the map did
           ensureCustomPlaceSpriteLayer();
+          applyMapTextScale();
           initTransitPlanner();
           dbg(`🔍 Initial Zoom: ${map.getZoom().toFixed(2)}`);
 
@@ -6660,10 +7171,11 @@
         modal.style.zIndex = '2200';
         content.style.position = 'relative';
         content.style.width = '100%';
-        content.style.maxWidth = '32rem';
-        content.style.maxHeight = 'calc(100% - 2rem)';
+        content.style.maxWidth = 'calc(min(100%, 32rem) / var(--dialog-ui-zoom, 1))';
+        content.style.maxHeight = 'calc((100% - 1rem) / var(--dialog-ui-zoom, 1))';
         content.style.overflowY = 'auto';
         content.style.boxSizing = 'border-box';
+        content.scrollTop = 0;
       }
       const customizeFields = {
         ACCESS_MAX_M: 'setting-walk-access', WALK_ONLY_MAX_M: 'setting-walk-only',
@@ -6687,7 +7199,9 @@
         showCenteredSettings(customizeModal, document.getElementById('customize-content'));
         customizeModal.classList.add('open');
         customizeModal.setAttribute('aria-hidden', 'false');
-        document.getElementById('customize-content').focus();
+        const routingContent = document.getElementById('customize-content');
+        routingContent.scrollTop = 0;
+        routingContent.focus({ preventScroll: true });
       };
       document.getElementById('customize-save').onclick = () => {
         const inputs = Object.values(customizeFields).map(id => document.getElementById(id));
@@ -6708,17 +7222,36 @@
         if (event.key === 'Escape' && customizeModal.classList.contains('open')) closeCustomizeModal();
       });
       const customizeUiModal = document.getElementById('customize-ui-modal');
-      const uiSizeRange = document.getElementById('ui-size-range');
-      const textSizeRange = document.getElementById('text-size-range');
       const darkModeToggle = document.getElementById('dark-mode-toggle');
+      const testFallbackToggle = document.getElementById('setting-test-fallback');
+      const canvasResolutionSelect = document.getElementById('setting-canvas-resolution');
+      const uiPreferenceRanges = [
+        { id: 'text-size-range', out: 'text-size-value', key: 'textScale', def: 1 },
+        { id: 'map-text-range', out: 'map-text-value', key: 'mapTextScale', def: 1 },
+        { id: 'routing-text-range', out: 'routing-text-value', key: 'routingTextScale', def: 1 },
+        { id: 'ui-text-range', out: 'ui-text-value', key: 'uiTextScale', def: 1 },
+        { id: 'dialog-text-range', out: 'dialog-text-value', key: 'dialogTextScale', def: 1 },
+        { id: 'ui-size-range', out: 'ui-size-value', key: 'uiScale', def: 1 },
+        { id: 'map-controls-range', out: 'map-controls-value', key: 'mapControlsScale', def: 1 },
+        { id: 'search-ui-range', out: 'search-ui-value', key: 'searchUiScale', def: 1 },
+        { id: 'routing-ui-range', out: 'routing-ui-value', key: 'routingUiScale', def: 1 },
+        { id: 'menu-ui-range', out: 'menu-ui-value', key: 'menuUiScale', def: 1 },
+        { id: 'dialog-ui-range', out: 'dialog-ui-value', key: 'dialogUiScale', def: 1 }
+      ];
       function updateUiPreferenceLabels() {
-        document.getElementById('ui-size-value').textContent = `${uiSizeRange.value}%`;
-        document.getElementById('text-size-value').textContent = `${textSizeRange.value}%`;
+        uiPreferenceRanges.forEach(range => {
+          const input = document.getElementById(range.id), out = document.getElementById(range.out);
+          if (input && out) out.textContent = `${input.value}%`;
+        });
       }
       function fillUiPreferencesForm(prefs) {
-        uiSizeRange.value = Math.round(prefs.uiScale * 100);
-        textSizeRange.value = Math.round(prefs.textScale * 100);
+        uiPreferenceRanges.forEach(range => {
+          const input = document.getElementById(range.id);
+          if (input) input.value = Math.round((prefs[range.key] != null ? prefs[range.key] : range.def) * 100);
+        });
         darkModeToggle.checked = prefs.darkMode;
+        if (testFallbackToggle) testFallbackToggle.checked = prefs.forceCanvas === true;
+        if (canvasResolutionSelect) canvasResolutionSelect.value = String(readCanvasResolution());
         updateUiPreferenceLabels();
       }
       function closeCustomizeUiModal() {
@@ -6728,23 +7261,70 @@
       }
       document.getElementById('customize-ui-menu-btn').onclick = () => {
         setMainMenuOpen(false);
-        fillUiPreferencesForm(readUiPreferences());
+        fillUiPreferencesForm(Object.assign(readUiPreferences(), { forceCanvas: isForceCanvasEnabled() }));
         showCenteredSettings(customizeUiModal, document.getElementById('customize-ui-content'));
         customizeUiModal.classList.add('open');
         customizeUiModal.setAttribute('aria-hidden', 'false');
-        uiSizeRange.focus();
+        const uiContent = document.getElementById('customize-ui-content');
+        uiContent.scrollTop = 0;
+        uiContent.focus({ preventScroll: true });
       };
-      uiSizeRange.addEventListener('input', updateUiPreferenceLabels);
-      textSizeRange.addEventListener('input', updateUiPreferenceLabels);
+      function readUiFormPrefs() {
+        const nextPrefs = {
+          darkMode: darkModeToggle.checked,
+          forceCanvas: readUiPreferences().forceCanvas
+        };
+        uiPreferenceRanges.forEach(range => {
+          const input = document.getElementById(range.id);
+          if (input) nextPrefs[range.key] = Number(input.value) / 100;
+        });
+        return nextPrefs;
+      }
+      function saveUiFormPrefs() {
+        applyUiPreferences(readUiFormPrefs(), true);
+      }
+      uiPreferenceRanges.forEach(range => {
+        const input = document.getElementById(range.id);
+        if (!input) return;
+        input.addEventListener('input', updateUiPreferenceLabels);
+        // Apply and save as soon as the finger lifts from a slider, so the
+        // choice is kept even if the dialog is closed without pressing Save.
+        input.addEventListener('change', () => {
+          updateUiPreferenceLabels();
+          atlasDebug('slider change ' + range.key + '=' + input.value);
+          saveUiFormPrefs();
+        });
+      });
+      if (darkModeToggle) darkModeToggle.addEventListener('change', saveUiFormPrefs);
       document.getElementById('ui-settings-save').onclick = () => {
-        applyUiPreferences({
-          uiScale: Number(uiSizeRange.value) / 100,
-          textScale: Number(textSizeRange.value) / 100,
-          darkMode: darkModeToggle.checked
-        }, true);
+        const previousForceCanvas = isForceCanvasEnabled();
+        const nextForceCanvas = !!(testFallbackToggle && testFallbackToggle.checked);
+        const previousResolution = readCanvasResolution();
+        const nextResolution = canvasResolutionSelect ? Number(canvasResolutionSelect.value) : previousResolution;
+        const nextPrefs = readUiFormPrefs();
+        nextPrefs.forceCanvas = nextForceCanvas;
+        applyUiPreferences(nextPrefs, true);
+        let needsReload = false;
+        if (previousForceCanvas !== nextForceCanvas) {
+          try { localStorage.setItem(FORCE_CANVAS_KEY, nextForceCanvas ? '1' : '0'); } catch (_) { }
+          needsReload = true;
+        }
+        if (previousResolution !== nextResolution) {
+          try { localStorage.setItem(CANVAS_RESOLUTION_KEY, String(nextResolution)); } catch (_) { }
+          // Only the 2D canvas map uses this setting; the WebGL map ignores it.
+          if (window.maplibregl === window.atlasCanvasGL) needsReload = true;
+        }
         closeCustomizeUiModal();
+        if (needsReload) {
+          // The map is created once at start-up, so reload to apply.
+          location.reload();
+        }
       };
-      document.getElementById('ui-settings-reset').onclick = () => fillUiPreferencesForm(normalizeUiPreferences());
+      document.getElementById('ui-settings-reset').onclick = () => {
+        fillUiPreferencesForm(normalizeUiPreferences());
+        if (canvasResolutionSelect) canvasResolutionSelect.value = String(CANVAS_RESOLUTION_DEFAULT);
+        saveUiFormPrefs();
+      };
       document.getElementById('ui-settings-close').onclick = closeCustomizeUiModal;
       customizeUiModal.addEventListener('click', event => {
         if (event.target === customizeUiModal) closeCustomizeUiModal();
@@ -6773,7 +7353,7 @@
       map.on('click', event => {
         if (!event || !event.lngLat) return;
         if (mapTapMarker) mapTapMarker.remove();
-        mapTapMarker = window.createRedPinMarker([event.lngLat.lng, event.lngLat.lat]).addTo(map);
+        mapTapMarker = window.createRedPinMarker([event.lngLat.lng, event.lngLat.lat], '#2563eb').addTo(map);
       });
 
       let userMarker = null;
@@ -6850,7 +7430,7 @@
         if (OrientationEvent && typeof OrientationEvent.requestPermission === 'function') {
           OrientationEvent.requestPermission().then(permission => {
             if (permission === 'granted' && userPositionWatchId !== null) startDeviceOrientation();
-          }).catch(() => {});
+          }).catch(() => { });
         } else {
           startDeviceOrientation();
         }
@@ -7263,6 +7843,9 @@
         },
         paint: { 'text-color': '#64748b', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 }
       });
+      // The layer can be added long after map load (district data loads in the
+      // background), so apply the saved map text scale to it right away.
+      applyMapTextScale();
     }
     const _stripAp = s => s.replace(/['’\-]/g, '');
     const DIST_STOP = new Set(['in', 'at', 'near', 'around', 'a', 'à', 'au', 'aux', 'de', 'du', 'des', 'dans', 'en', 'la', 'le', 'les', 'el', 'al', 'l', 'd', 'et', 'and', 'في', 'ب', 'قرب', 'حول', 'و']);
@@ -7559,11 +8142,12 @@
       });
     }
 
-    window.createRedPinMarker = function (coords) {
+    window.createRedPinMarker = function (coords, color) {
       const element = document.createElement('div');
       element.className = 'map-tap-pin';
       element.setAttribute('aria-label', 'Selected map location');
-      element.innerHTML = '<svg viewBox="0 0 36 44" aria-hidden="true"><path d="M18 1C8.6 1 1 8.6 1 18c0 12.1 17 25 17 25s17-12.9 17-25C35 8.6 27.4 1 18 1Z" fill="#e53935" stroke="#fff" stroke-width="2"/><circle cx="18" cy="18" r="6" fill="#fff"/></svg>';
+      const fill = color || '#e53935';
+      element.innerHTML = '<svg viewBox="0 0 36 44" aria-hidden="true"><path d="M18 1C8.6 1 1 8.6 1 18c0 12.1 17 25 17 25s17-12.9 17-25C35 8.6 27.4 1 18 1Z" fill="' + fill + '" stroke="#fff" stroke-width="2"/><circle cx="18" cy="18" r="6" fill="#fff"/></svg>';
       return new maplibregl.Marker({ element, anchor: 'bottom' }).setLngLat(coords);
     };
 
@@ -10287,7 +10871,8 @@
         if (!sheet || !controls) return;
         if (!sheet.classList.contains('open')) { controls.style.bottom = ''; return; }
         const panelHeight = Math.max(0, window.innerHeight - sheet.getBoundingClientRect().top);
-        controls.style.bottom = `${Math.ceil(panelHeight + 12)}px`;
+        const controlsZoom = parseFloat(getComputedStyle(controls).zoom) || 1;
+        controls.style.bottom = `${Math.ceil((panelHeight + 12) / controlsZoom)}px`;
       }
       function watchTripSheet() {
         const sheet = $('trip-sheet');
@@ -10331,12 +10916,13 @@
         sheetAnimationFrame = 0;
         sheetAnimationTimer = null;
         const token = ++sheetAnimationToken;
-        const startHeight = sheet.getBoundingClientRect().height;
+        const zoomFactor = parseFloat(getComputedStyle(sheet).zoom) || 1;
+        const startHeight = sheet.getBoundingClientRect().height / zoomFactor;
         sheet.classList.toggle('collapsed', shouldCollapse);
         sheet.classList.toggle('expanded', !shouldCollapse);
         if (!shouldCollapse) resetTripListScroll();
         sheet.style.height = 'auto';
-        const endHeight = sheet.getBoundingClientRect().height;
+        const endHeight = sheet.getBoundingClientRect().height / zoomFactor;
         sheet.style.height = `${startHeight}px`;
         sheet.classList.add('animating');
         void sheet.offsetHeight;
@@ -10929,6 +11515,7 @@ ${toText}</small></div></div>`;
       }
       function drawOption(o, fit) {
         ensureLayers();
+        applyMapTextScale();
         const feats = [], all = [];
         routeGeometryParts(o).forEach(part => {
           feats.push({ type: 'Feature', properties: { kind: part.kind, color: part.color }, geometry: { type: 'LineString', coordinates: part.coords } });
@@ -11231,13 +11818,49 @@ ${toText}</small></div></div>`;
     };
 
     // Initialize everything on load, then render markers once the map is ready
+    // ── Tap flash for every button in the app ───────────────────────────────
+    (function () {
+      const TAP_SELECTOR = 'button, [role="button"], [role="menuitem"], [role="menuitemradio"], .search-result-item, .trip-card, .poi-category-tab, .saved-item';
+      document.addEventListener('click', function (event) {
+        const target = event.target && event.target.closest ? event.target.closest(TAP_SELECTOR) : null;
+        if (!target || target.disabled) return;
+        target.classList.remove('tap-flash');
+        void target.offsetWidth;
+        target.classList.add('tap-flash');
+        const clear = () => target.classList.remove('tap-flash');
+        target.addEventListener('animationend', clear, { once: true });
+        setTimeout(clear, 400);
+      }, true);
+    })();
+
+    // Re-save the last applied preferences when the app goes to background or
+    // closes, in case the WebView did not flush localStorage to disk yet.
+    function atlasRePersistPrefs(reason) {
+      if (!_lastPersistedPrefs) return;
+      try {
+        localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(_lastPersistedPrefs));
+        atlasDebug('re-save ok at ' + reason);
+      } catch (e) {
+        atlasDebug('re-save FAILED at ' + reason + ': ' + (e && e.name) + ' ' + (e && e.message));
+      }
+    }
+    window.addEventListener('pagehide', () => { atlasDebug('pagehide'); atlasRePersistPrefs('pagehide'); });
+    document.addEventListener('visibilitychange', () => {
+      atlasDebug('visibility=' + document.visibilityState);
+      if (document.visibilityState === 'hidden') atlasRePersistPrefs('hidden');
+    });
+
+    // Initialize everything on load, then render markers once the map is ready
     window.onload = function () {
-      applyUiPreferences(readUiPreferences());
+      atlasDebug('app loaded origin=' + location.origin + ' ua=' + navigator.userAgent);
+      applyUiPreferences(readUiPreferences('startup'));
       setLang(LANG);   // Apply saved language + translate the search placeholder
       init();
       // Small timeout ensures the map object is fully initialized before placing markers
       setTimeout(() => {
         if (map) {
+          atlasDebug('startup 500ms applyMapTextScale');
+          applyMapTextScale();
           if (DEV_UI) {
             renderHomeMarkers();
             renderBusMarkers();

@@ -45,13 +45,22 @@
   var MAX_DECODED_TILES = 160;
   var MAX_TILE_BITMAPS = 40;
   var MAX_TILE_BITMAP_PX = 1024; // Use the reusable vector pan buffer at street zooms; large bitmaps are slow to build.
-  var MAX_DPR = 1.0; // software WebView: 1x cuts the composited canvas area to ~44% of 1.5x
-  var TILE_SLICE_MS = 10; // longest stretch of tile drawing before yielding to touches
+  // Canvas sharpness, picked in Customize UI > Developer Tools (default 2x).
+  function readCanvasResolution(){
+    try {
+      var v=Number(localStorage.getItem('atlas_canvas_resolution'));
+      if(v===1||v===1.5||v===2||v===3)return v;
+    } catch(e) {}
+    return 2;
+  }
+  var MAX_TILES_IN_FLIGHT = 4;
+  var TILE_SLICE_MS = 7; // longest stretch of tile drawing before yielding to touches
   var TILE_PRESENT_MS = 300; // show finished tiles at most this often
   var TILE_REDRAW_BATCH_MS = 120; // group tiles that arrive close together
   var SHARPEN_AFTER_TOUCH_MS = 300; // don't re-sharpen tiles between two quick gestures
   var MAX_TILE_BITMAP_PIXELS = 10 * 1024 * 1024;
   var MAX_LABEL_SPRITES = 600; // must exceed the labels on screen, or the cache thrashes
+  var MAX_ICON_SPRITES = 400;
   var MAX_STALE_REBUILDS_PER_FRAME = 2;
   var POINT_INDEX_MIN_FEATURES = 256;
   var POINT_INDEX_CELL = 1/262144; // normalized world cell (~256 CSS px at zoom 17)
@@ -61,7 +70,7 @@
   var INERTIA_DECELERATION = 0.00075;
   var INERTIA_MAX_DURATION = 1500;
   var INERTIA_SAMPLE_WINDOW = 120;
-  var DETAIL_ROAD_MIN_ZOOM = {'streets-tertiary':12,'streets-residential':14,'streets-unclassified':14,'streets-pedestrian':15};
+  var DETAIL_ROAD_MIN_ZOOM = {'streets-tertiary':12,'streets-residential':14,'streets-unclassified':15,'streets-pedestrian':16};
   var PLACE_LABEL_LAYERS = {'place-labels':1,'pois':1,'public-transport':1,'sites-generic-label':1,'street-labels':1};
 
   function ll(p) { return Array.isArray(p) ? {lng:p[0],lat:p[1]} : p; }
@@ -114,20 +123,25 @@
   function cachedRoutePath(coords,n){
     if(typeof Path2D==='undefined')return null;
     var cached=coords._atlasRoutePath;
-    if(cached&&cached.n===n)return cached.path;
-    var pts=worldPtsFor(coords,n),path=new Path2D();
+    if(cached&&cached.n===n)return cached;
+    var pts=worldPtsFor(coords,n),path=new Path2D(),ox=0,oy=0;
     if(pts.length){
-      path.moveTo(pts[0][0],pts[0][1]);
-      var lastX=pts[0][0],lastY=pts[0][1],lastIndex=pts.length-1;
+      // Store the path relative to its first vertex. Raw world coordinates
+      // grow to 10^8 px at close zooms, and 32-bit canvas path precision then
+      // rounds vertices, so the line jumps and cuts across streets.
+      ox=pts[0][0];oy=pts[0][1];
+      path.moveTo(0,0);
+      var lastX=ox,lastY=oy,lastIndex=pts.length-1;
       for(var i=1;i<pts.length;i++){
         var px=pts[i][0],py=pts[i][1];
         if(i===lastIndex||Math.abs(px-lastX)+Math.abs(py-lastY)>=0.75){
-          path.lineTo(px,py);lastX=px;lastY=py;
+          path.lineTo(px-ox,py-oy);lastX=px;lastY=py;
         }
       }
     }
-    try{coords._atlasRoutePath={n:n,path:path};}catch(e){}
-    return path;
+    cached={n:n,path:path,ox:ox,oy:oy};
+    try{coords._atlasRoutePath=cached;}catch(e){}
+    return cached;
   }
   // Cache line-symbol arrow anchors too. Their spacing is specified in screen
   // pixels, which equal Mercator world pixels at the current zoom.
@@ -187,85 +201,197 @@
     }
     return out;
   }
+  // Decode a protobuf Value message directly from a byte slice.
+  function decodeValue(b, p, end) {
+    var out = null, c, mm, val;
+    while (p < end) {
+      var t = 0; mm = 1;
+      do { c = b[p++]; t += (c & 127) * mm; mm *= 128; } while (c & 128);
+      var f = t >> 3, w = t & 7;
+      if (f === 1 && w === 2) {
+        var n = 0; mm = 1;
+        do { c = b[p++]; n += (c & 127) * mm; mm *= 128; } while (c & 128);
+        out = decoder.decode(b.subarray(p, p + n)); p += n;
+      } else if ((f === 2 && w === 5) || (f === 3 && w === 1)) {
+        var size = w === 5 ? 4 : 8;
+        var v = new DataView(b.buffer, b.byteOffset + p, size);
+        out = size === 4 ? v.getFloat32(0, true) : v.getFloat64(0, true); p += size;
+      } else if (w === 0) {
+        val = 0; mm = 1;
+        do { c = b[p++]; val += (c & 127) * mm; mm *= 128; } while (c & 128);
+        if (f === 7) out = !!val; else if (f === 6) out = val % 2 ? -(val + 1) / 2 : val / 2; else out = val;
+      } else if (w === 1) p += 8;
+      else if (w === 5) p += 4;
+      else if (w === 2) {
+        var sn = 0; mm = 1;
+        do { c = b[p++]; sn += (c & 127) * mm; mm *= 128; } while (c & 128);
+        p += sn;
+      } else throw Error('Invalid tile field');
+    }
+    return out;
+  }
+  // Allocation-light MVT decoder: parses varints in place instead of building
+  // packed tag/geometry arrays and a Reader object for every feature.
   function decodeTile(buf) {
-    var r=new Reader(buf), layers={};
-    while(r.p<r.b.length) {
-      var tag=r.v(); if((tag>>3)!==3) {r.skip(tag&7); continue;}
-      var l=new Reader(r.bytes()), name='', extent=4096, keys=[], vals=[], raw=[];
-      while(l.p<l.b.length) {
-        var t=l.v(), f=t>>3,w=t&7;
-        if(f===1) name=decoder.decode(l.bytes());
-        else if(f===2) raw.push(l.bytes());
-        else if(f===3) keys.push(decoder.decode(l.bytes()));
-        else if(f===4) vals.push(value(l.bytes()));
-        else if(f===5) extent=l.v(); else l.skip(w);
+    var b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    var bl = b.length, p = 0, c, t, f, w, n, mm;
+    var layers = {};
+    while (p < bl) {
+      t = 0; mm = 1;
+      do { if (p >= bl) throw Error('Truncated tile'); c = b[p++]; t += (c & 127) * mm; mm *= 128; } while (c & 128);
+      f = t >> 3; w = t & 7;
+      if (f !== 3 || w !== 2) {
+        if (w === 0) { do { if (p >= bl) throw Error('Truncated tile'); c = b[p++]; } while (c & 128); }
+        else if (w === 1) p += 8;
+        else if (w === 2) { n = 0; mm = 1; do { c = b[p++]; n += (c & 127) * mm; mm *= 128; } while (c & 128); p += n; }
+        else if (w === 5) p += 4;
+        else throw Error('Invalid tile field');
+        continue;
       }
-      var features=[];
-      for(var rfi=0;rfi<raw.length;rfi++) {
-        var q=new Reader(raw[rfi]), tags=[], geom=[], type=0;
-        while(q.p<q.b.length) {
-          var t=q.v(), f=t>>3,w=t&7;
-          if(f===2) tags=packed(q.bytes()); else if(f===3) type=q.v();
-          else if(f===4) geom=packed(q.bytes()); else q.skip(w);
-        }
-        var props={}; for(var i=0;i+1<tags.length;i+=2) props[keys[tags[i]]]=vals[tags[i+1]];
-        var paths=[], path=null,x=0,y=0,k=0;
-        while(k<geom.length) {
-          var cmd=geom[k++], op=cmd&7, count=cmd>>3;
-          if(op===7) { if(path&&path.length) path.push(path[0]); continue; }
-          if(op!==1&&op!==2) break;
-          while(count--&&k+1<geom.length) {
-            var dx=geom[k++],dy=geom[k++];
-            x+=dx%2?-(dx+1)/2:dx/2; y+=dy%2?-(dy+1)/2:dy/2;
-            if(op===1||!path) {path=[];paths.push(path);} path.push([x,y]);
-          }
-        }
-        features.push({type:type,properties:props,paths:paths,extent:extent});
+      n = 0; mm = 1;
+      do { if (p >= bl) throw Error('Truncated tile'); c = b[p++]; n += (c & 127) * mm; mm *= 128; } while (c & 128);
+      var lb = b.subarray(p, p + n), ll = lb.length, lp = 0;
+      p += n;
+      function lv() {
+        var v = 0, m = 1, cc;
+        do { if (lp >= ll) throw Error('Truncated tile'); cc = lb[lp++]; v += (cc & 127) * m; m *= 128; } while (cc & 128);
+        return v;
       }
-      layers[name]=features;
+      var name = '', extent = 4096, keys = [], vals = [], raw = [];
+      while (lp < ll) {
+        var lf = lv(), lw = lf & 7, ln = lf >> 3;
+        if (ln === 1 && lw === 2) { var nl = lv(); name = decoder.decode(lb.subarray(lp, lp + nl)); lp += nl; }
+        else if (ln === 2 && lw === 2) { var fl = lv(); raw.push(lb.subarray(lp, lp + fl)); lp += fl; }
+        else if (ln === 3 && lw === 2) { var kl = lv(); keys.push(decoder.decode(lb.subarray(lp, lp + kl))); lp += kl; }
+        else if (ln === 4 && lw === 2) { var vl = lv(); vals.push(decodeValue(lb, lp, lp + vl)); lp += vl; }
+        else if (ln === 5 && lw === 0) extent = lv();
+        else if (lw === 0) lv();
+        else if (lw === 1) lp += 8;
+        else if (lw === 2) { var sl = lv(); lp += sl; }
+        else if (lw === 5) lp += 4;
+        else throw Error('Invalid tile field');
+      }
+      var features = [];
+      for (var rfi = 0; rfi < raw.length; rfi++) {
+        var fb = raw[rfi], fp = 0, fbl = fb.length;
+        var props = {}, type = 0, paths = [];
+        while (fp < fbl) {
+          var ft = 0; mm = 1;
+          do { if (fp >= fbl) throw Error('Truncated tile'); c = fb[fp++]; ft += (c & 127) * mm; mm *= 128; } while (c & 128);
+          var ff = ft >> 3, fw = ft & 7;
+          if (ff === 2 && fw === 2) {
+            var tn = 0; mm = 1;
+            do { c = fb[fp++]; tn += (c & 127) * mm; mm *= 128; } while (c & 128);
+            var te = fp + tn;
+            while (fp < te) {
+              var ki = 0; mm = 1;
+              do { c = fb[fp++]; ki += (c & 127) * mm; mm *= 128; } while (c & 128);
+              var vi = 0; mm = 1;
+              do { c = fb[fp++]; vi += (c & 127) * mm; mm *= 128; } while (c & 128);
+              props[keys[ki]] = vals[vi];
+            }
+          } else if (ff === 3 && fw === 0) {
+            type = 0; mm = 1;
+            do { c = fb[fp++]; type += (c & 127) * mm; mm *= 128; } while (c & 128);
+          } else if (ff === 4 && fw === 2) {
+            var gn = 0; mm = 1;
+            do { c = fb[fp++]; gn += (c & 127) * mm; mm *= 128; } while (c & 128);
+            var ge = fp + gn, path = null, x = 0, y = 0;
+            while (fp < ge) {
+              var cmd = 0; mm = 1;
+              do { c = fb[fp++]; cmd += (c & 127) * mm; mm *= 128; } while (c & 128);
+              var op = cmd & 7, count = cmd >> 3;
+              if (op === 7) { if (path && path.length) path.push(path[0]); continue; }
+              if (op !== 1 && op !== 2) break;
+              while (count-- && fp < ge) {
+                var dx = 0; mm = 1;
+                do { c = fb[fp++]; dx += (c & 127) * mm; mm *= 128; } while (c & 128);
+                var dy = 0; mm = 1;
+                do { c = fb[fp++]; dy += (c & 127) * mm; mm *= 128; } while (c & 128);
+                x += dx % 2 ? -(dx + 1) / 2 : dx / 2; y += dy % 2 ? -(dy + 1) / 2 : dy / 2;
+                if (op === 1 || !path) { path = []; paths.push(path); }
+                path.push([x, y]);
+              }
+            }
+          } else if (fw === 0) { do { c = fb[fp++]; } while (c & 128); }
+          else if (fw === 1) fp += 8;
+          else if (fw === 2) { var sn2 = 0; mm = 1; do { c = fb[fp++]; sn2 += (c & 127) * mm; mm *= 128; } while (c & 128); fp += sn2; }
+          else if (fw === 5) fp += 4;
+          else throw Error('Invalid tile field');
+        }
+        features.push({ type: type, properties: props, paths: paths, extent: extent });
+      }
+      layers[name] = features;
     }
     return layers;
   }
 
   // Decode vector tiles away from the UI thread when Blob workers are allowed.
-  // Compressed tile buffers are transferred to the worker; only compatibility
-  // fallbacks return to the main thread for decompression.
-  var tileDecoderWorker=null, tileDecoderWorkerFailed=false;
+  // The original synchronous decoder remains the compatibility fallback.
+  var tileDecoderWorker=null, tileDecoderWorkerFailed=false, gunzipLogged=false;
   var tileDecodeJobs=Object.create(null), tileDecodeSequence=0;
-  function decodeTileFallback(buffer,compression,callback,archive){
-    var started=performance.now();
-    var settled=false;
-    function done(decoded,error){
-      if(settled)return;settled=true;
-      var took=performance.now()-started;
-      perfSpan('decodeMain',started,performance.now());
-      try{callback(decoded,took,false,error||null);}catch(e){console.error('[Atlas Canvas] decode fallback callback',e);}
+  // Tiles that arrived while the user is dragging/flinging. Decoding on the
+  // main thread takes 20-90ms per tile, so hold them until the gesture ends
+  // and then decode one tile per task.
+  var deferredDecodes=[], deferredFlushTimer=0;
+  function finishDecodeJob(id,data,job){
+    delete tileDecodeJobs[id];
+    var cbStart=performance.now();
+    try{
+      var layers=decodeTile(data.decompressed);
+      var decodeMs=performance.now()-cbStart;
+      if(data.gunzipMs){
+        perfStat('gunzipWorker',data.gunzipMs);
+        if(!gunzipLogged){gunzipLogged=true;perfLog('DECOMP mode=worker ms='+ms(data.gunzipMs));}
+      }
+      job.callback(layers, decodeMs, true, null);
+    }catch(error){
+      job.callback(null, 0, true, error);
     }
-    function parse(dec){
-      try{done(decodeTile(dec),null);}catch(error){done(null,error);}
+  }
+  function runDeferredDecodes(){
+    deferredFlushTimer=0;
+    if(!deferredDecodes.length)return;
+    for(var i=0;i<deferredDecodes.length;i++){
+      var m=deferredDecodes[i].job.map;
+      if(m&&(m._interacting||m._inertia||m._pinching)){
+        deferredFlushTimer=setTimeout(runDeferredDecodes,80);
+        return;
+      }
+    }
+    var item=deferredDecodes.shift();
+    finishDecodeJob(item.id,item.data,item.job);
+    if(deferredDecodes.length)deferredFlushTimer=setTimeout(runDeferredDecodes,0);
+  }
+  // Fallback when no Blob worker exists: decompress (if needed) and decode on
+  // the main thread.
+  function decodeTileFallback(buffer,compression,callback){
+    var started=performance.now(),spanStart=started;
+    function done(decoded,error){
+      if(error){try{callback(null,performance.now()-started,false,error);}catch(e){callback(null,performance.now()-started,false,e);}}
+      else{try{callback(decoded,performance.now()-started,false,null);}catch(e){callback(null,performance.now()-started,false,e);}}
+    }
+    function finish(){
+      perfSpan('decodeMain',spanStart,performance.now());
     }
     if(compression===2){
-      // PMTiles owns the fflate fallback. This is used only when Workers or
-      // worker DecompressionStream are unavailable, never on the normal path.
-      if(archive&&typeof archive.decompressTileData==='function'){
-        try{
-          Promise.resolve(archive.decompressTileData(buffer,compression)).then(parse,function(err){done(null,err);});
-        }catch(error){done(null,error);}
-        return;
+      if(typeof DecompressionStream==='undefined'){
+        done(null,new Error('cannot decompress: DecompressionStream unavailable'));
+        finish();return;
       }
-      if(typeof DecompressionStream==='undefined'||typeof Response==='undefined'){
-        done(null,new Error('gzip fallback unavailable (no archive decompressor or DecompressionStream)'));
-        return;
-      }
-      try{
+      var p=new Promise(function(resolve,reject){
         var stream=new Response(buffer).body;
-        if(!stream){done(null,new Error('no response body for gzip fallback'));return;}
+        if(!stream){reject(new Error('no body'));return;}
         var gz=stream.pipeThrough(new DecompressionStream('gzip'));
-        new Response(gz).arrayBuffer().then(parse,function(err){done(null,err);});
-      }catch(error){done(null,error);}
-      return;
+        new Response(gz).arrayBuffer().then(function(dec){resolve(dec);},reject);
+      });
+      p.then(function(dec){
+        try{done(decodeTile(dec));}catch(error){done(null,error);}
+      },function(err){done(null,err);});
+      finish();return;
     }
-    parse(buffer);
+    try{done(decodeTile(buffer));}catch(error){done(null,error);}
+    finish();
   }
   function getTileDecoderWorker(){
     if(tileDecoderWorker||tileDecoderWorkerFailed)return tileDecoderWorker;
@@ -273,43 +399,80 @@
       tileDecoderWorkerFailed=true;perfLog('DECODER mode=main reason=workers-unsupported');return null;
     }
     try{
+      // The worker decompresses gzip tiles (compression===2) itself so the
+      // main thread never pays the ~450 ms per-tile DecompressionStream cost.
       var workerSource=[
-        "var decoder=new TextDecoder('utf-8');",
-        'var Reader='+Reader.toString()+';',
-        'Reader.prototype.v='+Reader.prototype.v.toString()+';',
-        'Reader.prototype.bytes='+Reader.prototype.bytes.toString()+';',
-        'Reader.prototype.skip='+Reader.prototype.skip.toString()+';',
-        'var packed='+packed.toString()+';',
-        'var value='+value.toString()+';',
-        'var decodeTile='+decodeTile.toString()+';',
-        "self.postMessage({type:'ready',gzip:typeof DecompressionStream!=='undefined'&&typeof Response!=='undefined'});",
-        "self.onmessage=function(e){var data=e.data||{};if(data.type==='decode'){var started=performance.now();function sendError(error){self.postMessage({id:data.id,error:String(error&&error.message||error),decodeMs:performance.now()-started});}function run(buf){try{var layers=decodeTile(buf);self.postMessage({id:data.id,layers:layers,decodeMs:performance.now()-started});}catch(error){sendError(error);}}if(data.compression===2){if(typeof DecompressionStream!=='undefined'&&typeof Response!=='undefined'){try{var stream=new Response(data.buffer).body;if(!stream){sendError(new Error('no gzip response body'));return;}var gz=stream.pipeThrough(new DecompressionStream('gzip'));new Response(gz).arrayBuffer().then(run,sendError);}catch(error){sendError(error);}}else{self.postMessage({id:data.id,needsMainDecompress:true});}}else{run(data.buffer);}}};"
-      ].join('\n');
+      "var decoder=new TextDecoder('utf-8'); ",
+      'var Reader='+Reader.toString()+';',
+      'Reader.prototype.v='+Reader.prototype.v.toString()+';',
+      'Reader.prototype.bytes='+Reader.prototype.bytes.toString()+';',
+      'Reader.prototype.skip='+Reader.prototype.skip.toString()+';',
+      'var packed='+packed.toString()+';',
+      'var value='+value.toString()+';',
+      'var decodeTile='+decodeTile.toString()+';',
+      "self.onmessage="+function(e){
+        var data=e.data,started=performance.now(),gunzipMs=0;
+        function fail(error){self.postMessage({id:data.id,error:String(error &&error.message||error)});}
+        function finish(decompressedBuf){
+          // Transfer the decompressed buffer back to the main thread.
+          // This avoids the massive structured-cloning penalty of posting JS objects.
+          self.postMessage({id:data.id,decompressed:decompressedBuf,gunzipMs:gunzipMs}, [decompressedBuf]);
+        }
+        if(data.compression!==2){
+          finish(data.buffer);
+          return;
+        }
+        if(typeof DecompressionStream==='undefined'){
+          self.postMessage({id:data.id,needsMainDecompress:true});
+          return;
+        }
+        try{
+          var stream=new Response(data.buffer).body.pipeThrough(new DecompressionStream('gzip'));
+          new Response(stream).arrayBuffer().then(function(dec){
+            gunzipMs=performance.now()-started;
+            finish(dec);
+          },fail);
+        }catch(error){fail(error);}
+      }.toString()+';'
+    ].join('\n');
+
       var blobUrl=URL.createObjectURL(new Blob([workerSource],{type:'application/javascript'}));
       var worker=new Worker(blobUrl);
       worker._atlasBlobUrl=blobUrl;
+
       worker.onmessage=function(event){
-        var data=event.data||{};
-        if(data.type==='ready'){
-          perfLog('DECOMP mode='+(data.gzip?'worker-stream':'main-fallback')+' transfer=on');
-          return;
+      var data=event.data||{},job=tileDecodeJobs[data.id];
+      if(!job)return;
+      if(data.needsMainDecompress){
+        var p=new Promise(function(resolve,reject){
+          var stream=new Response(job.buffer).body;
+          if(!stream){reject(new Error('no body'));return;}
+          var gz=stream.pipeThrough(new DecompressionStream('gzip'));
+          new Response(gz).arrayBuffer().then(function(dec){resolve(dec);},reject);
+        });
+        p.then(function(dec){
+          try{worker.postMessage({id:data.id,buffer:dec,compression:1});}catch(err){delete tileDecodeJobs[data.id];job.callback(null,0,false,new Error('repost failed'));}
+        },function(err){
+          delete tileDecodeJobs[data.id];
+          job.callback(null,0,false,new Error('mainDecompress error: '+String(err)));
+        });
+        return;
+      }
+      if(data.decompressed){
+        // Hold main-thread decode until the gesture is over.
+        var jobMap=job.map;
+        if(jobMap&&(jobMap._interacting||jobMap._inertia||jobMap._pinching)){
+          deferredDecodes.push({id:data.id,data:data,job:job});
+          if(!deferredFlushTimer)deferredFlushTimer=setTimeout(runDeferredDecodes,80);
+        } else {
+          finishDecodeJob(data.id,data,job);
         }
-        var job=tileDecodeJobs[data.id];
-        if(!job)return;
-        if(data.needsMainDecompress){
-          decodeTileFallback(job.buffer,job.compression,function(decoded,decodeMs,workerUsed,error){
-            delete tileDecodeJobs[data.id];
-            job.callback(decoded,decodeMs,false,error);
-          },job.archive);
-          return;
-        }
+      } else if(data.error) {
         delete tileDecodeJobs[data.id];
-        var cbStart=performance.now();
-        if(data.error)job.callback(null,Number(data.decodeMs)||0,true,new Error(data.error));
-        else job.callback(data.layers,Number(data.decodeMs)||0,true,null);
-        perfSpan('decodeCb',cbStart,performance.now());
-      };
-      worker.onerror=function(event){
+        job.callback(null, Number(data.decodeMs)||0, true, new Error(data.error));
+      }
+    };
+      worker.onerror=function(){
         tileDecoderWorkerFailed=true;
         perfLog('DECODER mode=main reason=worker-runtime-failed');
         try{worker.terminate();}catch(ignore){}
@@ -318,35 +481,33 @@
         var ids=Object.keys(tileDecodeJobs);
         for(var i=0;i<ids.length;i++){
           var job=tileDecodeJobs[ids[i]];delete tileDecodeJobs[ids[i]];
-          decodeTileFallback(job.buffer,job.compression,job.callback,job.archive);
+          decodeTileFallback(job.buffer,job.compression,job.callback);
         }
       };
       tileDecoderWorker=worker;
-      perfLog('DECODER mode=worker transfer=on');
+      perfLog('DECODER mode=worker');
     }catch(error){
       tileDecoderWorkerFailed=true;
       perfLog('DECODER mode=main reason=worker-init-failed');
     }
     return tileDecoderWorker;
   }
-  function decodeTileAsync(buffer,compression,callback,archive){
-    var worker=getTileDecoderWorker();
-    if(!worker){decodeTileFallback(buffer,compression,callback,archive);return;}
-    var id=++tileDecodeSequence;
-    var transferBuffer;
-    if(buffer instanceof ArrayBuffer)transferBuffer=buffer;
-    else if(ArrayBuffer.isView&&ArrayBuffer.isView(buffer))transferBuffer=buffer.buffer.slice(buffer.byteOffset,buffer.byteOffset+buffer.byteLength);
-    else transferBuffer=new Uint8Array(buffer).buffer;
-    // Keep one backup for the worker-runtime / unsupported-decompression path,
-    // then transfer ownership of the actual bytes instead of structured-cloning.
-    var backup=transferBuffer.slice(0);
-    tileDecodeJobs[id]={buffer:backup,compression:compression,callback:callback,archive:archive};
-    try{
-      worker.postMessage({type:'decode',id:id,buffer:transferBuffer,compression:compression},[transferBuffer]);
-    }catch(error){
-      var job=tileDecodeJobs[id];delete tileDecodeJobs[id];
-      decodeTileFallback(job.buffer,job.compression,job.callback,job.archive);
-    }
+  function decodeTileAsync(buffer,compression,callback,map){
+  var worker=getTileDecoderWorker();
+  if(!worker){decodeTileFallback(buffer,compression,callback);return;}
+  var id=++tileDecodeSequence;
+  // Do NOT store the buffer in the job. We will transfer it to the worker
+  // to avoid a massive main-thread structured-cloning penalty (up to 150ms 
+  // on Android 8 for 100KB+ buffers).
+  tileDecodeJobs[id]={compression:compression,callback:callback,map:map||null};
+  try{
+  // Transfer ownership of the ArrayBuffer to the worker (0ms copy cost)
+  worker.postMessage({id:id,buffer:buffer,compression:compression}, [buffer]);
+  }catch(error){
+  var job=tileDecodeJobs[id];delete tileDecodeJobs[id];
+  // If transfer throws, the buffer was NOT detached, so fallback is still safe
+  decodeTileFallback(buffer,compression,job.callback);
+  }
   }
 
   function expr(v,p,z,type) {
@@ -624,9 +785,8 @@
     this.hits=[]; this.ready=false;
     this._pWhy={}; this._pBuilds=0; this._pBuildMs=0; this._pSymMs=0; this._pMode=''; this._pGlides=0; this._pDraws=0; this._watching=false; this._watchUntil=0;
     this._queue=[]; this._job=null; this._pumpTimer=0; this._unshown=0; this._shownAt=0; this._touchEnded=-1e9; this._holdTimer=0; this._benched=false;
-    this._tileFetchQueue=[]; this._tileFetchActive=0; this._tileFetchLimit=3; this._tileFetchSeq=0; this._viewEpoch=0; this._tileFetchPumping=false;
     this._frameId=0; this._drawn=null; this._wheelTimer=0;
-    this._tileReq=0; this._tileDone=0; this._tileStale=0; this._viewKeys=null; this._pMaxDecodeQ=0;
+    this._tileReq=0; this._tileDone=0; this._tileStale=0; this._viewKeys=null; this._pMaxDecodeQ=0; this._fetchQueue=[]; this._inFlight=0;
     this._envLogged=false; this._benchRunning=false; this._rangeBenched=false; this._rangeBenchActive=false;
     this._styleVersion=1; this._clamped=false; this._interacting=false; this._pinching=false;
     this.el.innerHTML=''; this.el.style.touchAction='none'; this.el.style.overflow='hidden';
@@ -804,7 +964,6 @@
     var distX=vx*duration/2,distY=vy*duration/2;
     var self=this,zoom=this.zoom,bearing=this.bearing;
     var start=world(this._effectiveCenter(),zoom);
-    var bounds=bearing===0?this._computePanBounds(start,zoom):null;
     var cb=1,sb=0;
     if(bearing!==0){var rb=bearing*DEG_TO_RAD;cb=Math.cos(rb);sb=Math.sin(rb);}
     var t0=performance.now();
@@ -824,15 +983,14 @@
       var done=t>=duration;
       var u=done?1:t/duration,ease=1-(1-u)*(1-u);
       var ox=distX*ease,oy=distY*ease;
-      if(bounds){
-        var pinnedX=vx===0||ox<=bounds.minDX||ox>=bounds.maxDX;
-        var pinnedY=vy===0||oy<=bounds.minDY||oy>=bounds.maxDY;
-        ox=Math.max(bounds.minDX,Math.min(bounds.maxDX,ox));
-        oy=Math.max(bounds.minDY,Math.min(bounds.maxDY,oy));
-        if(pinnedX&&pinnedY)done=true;
-      }
       var wx=ox*cb-oy*sb,wy=ox*sb+oy*cb;
-      var targetX=start.x-wx,targetY=start.y-wy;
+      var rawX=start.x-wx,rawY=start.y-wy;
+      var clamped=self._clampWorldCenter({x:rawX,y:rawY},zoom,bearing);
+      var targetX=clamped.x,targetY=clamped.y;
+      // Stop the fling when it reaches the map edge on both axes.
+      var pinnedX=vx===0||targetX!==rawX;
+      var pinnedY=vy===0||targetY!==rawY;
+      if(pinnedX&&pinnedY)done=true;
       var g=self._glide;
       if(g.valid&&g.zoom===zoom&&g.bearing===bearing&&g.styleVersion===self._styleVersion){
         var wdx=g.centerX-targetX,wdy=g.centerY-targetY;
@@ -867,38 +1025,78 @@
     if(o.bearing!==undefined){var previous=this.bearing;this.bearing=((Number(o.bearing)%360)+360)%360;if(previous!==this.bearing)this.fire('rotate',{});}
     this._clamped=false;this.clamp();this.render();this.fire('moveend',{});this.fire('zoomend',{});return this;
   };
+  CanvasMap.prototype._minZoomForView=function(){
+    if(!this.limits)return 2;
+    var b=this.limits,viewW=this.w||this.el.clientWidth,viewH=this.h||this.el.clientHeight;
+    if(!viewW||!viewH)return 2;
+    var nw0=worldWithN([b.w,b.n],512),se0=worldWithN([b.e,b.s],512);
+    var width0=Math.max(1,se0.x-nw0.x),height0=Math.max(1,se0.y-nw0.y);
+    // Keep a 25% fit margin so the fallback stops zooming out before a
+    // renderer or device viewport can expose space beyond any square edge.
+    return Math.max(2,Math.log(Math.max(viewW/width0,viewH/height0)*1.25)/Math.LN2);
+  };
+  // Two-finger rotation is off while zoomed out. The rotated viewport then
+  // does not fit inside the map bounds, so the tile square would show.
+  CanvasMap.prototype._canRotateAt=function(zoom){
+    if(!this.limits)return true;
+    var w=this.w||0,h=this.h||0;
+    if(!w||!h)return true;
+    var b=this.limits,n=512*Math.pow(2,zoom);
+    var nw=worldWithN([b.w,b.n],n),se=worldWithN([b.e,b.s],n);
+    var need=(w+h)/Math.SQRT2*1.12;
+    return se.x-nw.x>=need&&se.y-nw.y>=need;
+  };
+  // Half width and height of the rotated viewport, so every corner can be
+  // kept inside the map bounds instead of only the axis-aligned box.
+  CanvasMap.prototype._viewExtent=function(zoom,bearing){
+    if(zoom===undefined)zoom=this.zoom;
+    if(bearing===undefined)bearing=this.bearing;
+    var w=this.w||0,h=this.h||0,r=bearing*DEG_TO_RAD;
+    var c=Math.abs(Math.cos(r)),s=Math.abs(Math.sin(r));
+    return {x:(w*c+h*s)/2,y:(w*s+h*c)/2};
+  };
+  CanvasMap.prototype._clampWorldCenter=function(pt,zoom,bearing){
+    if(!this.limits)return pt;
+    var b=this.limits,n=512*Math.pow(2,zoom);
+    var nw=worldWithN([b.w,b.n],n),se=worldWithN([b.e,b.s],n);
+    var ext=this._viewExtent(zoom,bearing);
+    var minX=nw.x+ext.x,maxX=se.x-ext.x,minY=nw.y+ext.y,maxY=se.y-ext.y;
+    // If the view is larger than the bounds, recenter it automatically.
+    return {
+      x:minX<=maxX?Math.max(minX,Math.min(maxX,pt.x)):(nw.x+se.x)/2,
+      y:minY<=maxY?Math.max(minY,Math.min(maxY,pt.y)):(nw.y+se.y)/2
+    };
+  };
   CanvasMap.prototype.clamp=function(){
     if(!this.limits){this._clamped=true;return;}
     var b=this.limits;
-    var viewW=this.w||this.el.clientWidth,viewH=this.h||this.el.clientHeight;
-    if(!viewW||!viewH){
+    if(!this.w||!this.h){
       this.center={lng:Math.max(b.w,Math.min(b.e,this.center.lng)),lat:Math.max(b.s,Math.min(b.n,this.center.lat))};
       this._clamped=true;
       return;
     }
     // Keep the whole canvas inside the same maxBounds as MapLibre. If the
     // viewport would be larger than the bounds, zoom in to the fit threshold.
-    var nw0=worldWithN([b.w,b.n],512),se0=worldWithN([b.e,b.s],512);
-    var width0=Math.max(1,se0.x-nw0.x),height0=Math.max(1,se0.y-nw0.y);
-    // Keep a 25% fit margin so the fallback stops zooming out before a
-    // renderer or device viewport can expose space beyond any square edge.
-    var minZoom=Math.max(2,Math.log(Math.max(viewW/width0,viewH/height0)*1.25)/Math.LN2);
-    this.zoom=Math.min(24,Math.max(this.zoom,minZoom));
+    this.zoom=Math.min(24,Math.max(this.zoom,this._minZoomForView()));
+    if(this.bearing!==0&&!this._canRotateAt(this.zoom)){
+      this.bearing=0;
+      this.fire('rotate',{});
+    }
     var n=512*Math.pow(2,this.zoom);
+    var center=this._clampWorldCenter(worldWithN(this.center,n),this.zoom,this.bearing);
+    var ext=this._viewExtent(this.zoom,this.bearing);
     var nw=worldWithN([b.w,b.n],n),se=worldWithN([b.e,b.s],n);
-    var center=worldWithN(this.center,n);
-    center.x=Math.max(nw.x+viewW/2,Math.min(se.x-viewW/2,center.x));
-    center.y=Math.max(nw.y+viewH/2,Math.min(se.y-viewH/2,center.y));
-    // Correct all four edges symmetrically in geographic coordinates. This
-    // also catches any tiny projection rounding at the zoom-out fit threshold.
-    var visibleWest=unworld({x:center.x-viewW/2,y:center.y},this.zoom).lng;
-    var visibleEast=unworld({x:center.x+viewW/2,y:center.y},this.zoom).lng;
-    var visibleNorth=unworld({x:center.x,y:center.y-viewH/2},this.zoom).lat;
-    var visibleSouth=unworld({x:center.x,y:center.y+viewH/2},this.zoom).lat;
-    if(visibleWest<b.w)center.x=nw.x+viewW/2;
-    if(visibleEast>b.e)center.x=se.x-viewW/2;
-    if(visibleNorth>b.n)center.y=nw.y+viewH/2;
-    if(visibleSouth<b.s)center.y=se.y-viewH/2;
+    // Correct all four edges in geographic coordinates too, for tiny rounding.
+    if(se.x-nw.x>=ext.x*2&&se.y-nw.y>=ext.y*2){
+      var visibleWest=unworld({x:center.x-ext.x,y:center.y},this.zoom).lng;
+      var visibleEast=unworld({x:center.x+ext.x,y:center.y},this.zoom).lng;
+      var visibleNorth=unworld({x:center.x,y:center.y-ext.y},this.zoom).lat;
+      var visibleSouth=unworld({x:center.x,y:center.y+ext.y},this.zoom).lat;
+      if(visibleWest<b.w)center.x=nw.x+ext.x;
+      if(visibleEast>b.e)center.x=se.x-ext.x;
+      if(visibleNorth>b.n)center.y=nw.y+ext.y;
+      if(visibleSouth<b.s)center.y=se.y-ext.y;
+    }
     this.center=unworld(center,this.zoom);
     this._clamped=true;
   };
@@ -918,9 +1116,9 @@
   CanvasMap.prototype.resize=function(){
     var w=this.el.clientWidth,h=this.el.clientHeight;
     if(!w||!h)return this;
-    var d=Math.min(MAX_DPR,window.devicePixelRatio||1);
+    var d=Math.min(readCanvasResolution(),window.devicePixelRatio||1);
     if(this.w===w&&this.h===h&&this.dpr===d)return this;
-    var m=96; // off-screen padding; every extra pixel costs time without a GPU
+    var m=32; // aggressive shrink for Android 8 software rotation performance
     var vw=w+m*2,vh=h+m*2;
     this.w=w;this.h=h;this.dpr=d;this._viewMargin=m;this._vw=vw;this._vh=vh;
     this._view.width=Math.round(vw*d);this._view.height=Math.round(vh*d);
@@ -935,12 +1133,12 @@
     this._panState.valid=false;
     this._clamped=false;this.clamp();this.render();return this;
   };
-  CanvasMap.prototype._computePanBounds=function(cWorld,zoom){
+  CanvasMap.prototype._computePanBounds=function(cWorld,zoom,bearing){
     if(!this.limits)return null;
     var b=this.limits,n=512*Math.pow(2,zoom);
     var nw=worldWithN([b.w,b.n],n),se=worldWithN([b.e,b.s],n);
-    var hw=this.w/2,hh=this.h/2;
-    var minCX=nw.x+hw,maxCX=se.x-hw,minCY=nw.y+hh,maxCY=se.y-hh;
+    var ext=this._viewExtent(zoom,bearing===undefined?0:bearing);
+    var minCX=nw.x+ext.x,maxCX=se.x-ext.x,minCY=nw.y+ext.y,maxCY=se.y-ext.y;
     return {
       minDX:minCX<=maxCX?cWorld.x-maxCX:0,
       maxDX:minCX<=maxCX?cWorld.x-minCX:0,
@@ -989,7 +1187,7 @@
       var p=point(e);pts[e.pointerId]=p;
       try{self.el.setPointerCapture(e.pointerId);}catch(err){}
       var cw=world(self.center,self.zoom);
-      drag={p:p,c:cw,bounds:self.bearing===0?self._computePanBounds(cw,self.zoom):null};
+      drag={p:p,c:cw,bounds:self._computePanBounds(cw,self.zoom,self.bearing)};
       moved=false;pinch=distance();pinchAngle=angle();
       self._interacting=true;self._pinching=pinch>0;
       if(self._pinching&&!self._pinchView){
@@ -1003,9 +1201,19 @@
       if(dist&&pinch){
         var nextAngle=angle(),delta=(nextAngle-pinchAngle)*RAD_TO_DEG;
         while(delta>180)delta-=360;while(delta<-180)delta+=360;
-        self.bearing=(self.bearing-delta+360)%360;
-        if(Math.abs(delta)>.05)self.fire('rotate',{});
-        self.zoom=Math.max(2,Math.min(24,self.zoom+Math.log(dist/pinch)/Math.LN2));
+        self.zoom=Math.max(self._minZoomForView(),Math.min(24,self.zoom+Math.log(dist/pinch)/Math.LN2));
+        // Rotation is off while zoomed out so the tile square stays hidden.
+        if(self.bearing!==0&&!self._canRotateAt(self.zoom)){
+          self.bearing=0;
+          self.fire('rotate', {});
+        }
+        // Keep the exact bearing while pinching. The old 5-degree snap
+        // rounded slow rotations back to the old angle, so small turns were
+        // lost. The pinch preview uses a CSS transform, so this costs no redraw.
+        if(Math.abs(delta) > 0.05&&self._canRotateAt(self.zoom)){
+          self.bearing=(self.bearing-delta+360)%360;
+          self.fire('rotate', {});
+        }
         pinch=dist;pinchAngle=nextAngle;moved=true;
         self._pinching=true;self._clamped=false;
         if(self._pinchView){
@@ -1036,7 +1244,7 @@
           // Pure GPU compositor glide inside pre-rendered margin — 0ms JS/Skia per frame.
           if(g.valid&&g.bearing===0&&g.zoom===self.zoom&&g.styleVersion===self._styleVersion){
             var relX=(g.centerX-(drag.c.x-dx)),relY=(g.centerY-(drag.c.y-dy));
-            var limit=g.margin-20;
+            var limit=Math.max(0, g.margin - 8); 
             if(Math.abs(relX)<=limit&&Math.abs(relY)<=limit){
               self._applyGlide(relX,relY);
               return;
@@ -1049,6 +1257,9 @@
         } else {
           var rr=self.bearing*DEG_TO_RAD,co=Math.cos(rr),si=Math.sin(rr);
           var wx=dx*co-dy*si,wy=dx*si+dy*co;
+          // Stop at the map edge while rotated and recenter the buffer at the edge.
+          var rc=self._clampWorldCenter({x:drag.c.x-wx,y:drag.c.y-wy},self.zoom,self.bearing);
+          wx=drag.c.x-rc.x;wy=drag.c.y-rc.y;
           var dScreenX=p.x-drag.p.x,dScreenY=p.y-drag.p.y;
           sample(performance.now(),dScreenX,dScreenY);
           // Pure GPU compositor glide for rotated map too.
@@ -1061,7 +1272,7 @@
             var worldDX=g.centerX-targetX,worldDY=g.centerY-targetY;
             var relX=worldDX*co+worldDY*si;
             var relY=-worldDX*si+worldDY*co;
-            var rlim=g.margin-20;
+            var rlim=Math.max(0, g.margin - 8);
             if(Math.abs(relX)<=rlim&&Math.abs(relY)<=rlim){
               self._applyGlide(relX,relY);
               return;
@@ -1086,7 +1297,6 @@
         if(!moved&&e.type==='pointerup'){
           self.fire('click',{point:p,lngLat:self.unproject(p),originalEvent:e});
           if(self._flushPendingTileRedraw())self.render();
-          self._pumpTiles();self._pumpTileFetches();
         } else {
           var fling=false;
           if(!wasPinching&&e.type==='pointerup'&&samples.length>=2){
@@ -1104,7 +1314,6 @@
               if(wasPinching){self._panState.valid=false;self._glide.valid=false;}
               self.render();
             }
-            self._pumpTiles();self._pumpTileFetches();
             self.fire('moveend',{});self.fire('zoomend',{});
           }
         }
@@ -1118,7 +1327,7 @@
           self._syncCenterFromGlide();
           samples.length=0;
           var remKey=Object.keys(pts)[0],rcw=world(self.center,self.zoom);
-          drag={p:pts[remKey],c:rcw,bounds:self.bearing===0?self._computePanBounds(rcw,self.zoom):null};
+          drag={p:pts[remKey],c:rcw,bounds:self._computePanBounds(rcw,self.zoom,self.bearing)};
           self.render();
         } else {
           self._pinching=true;
@@ -1417,111 +1626,85 @@
     if(idx>=0){if(idx!==order.length-1){order.splice(idx,1);order.push(key);}}
     else order.push(key);
   };
-  CanvasMap.prototype.tile=function(z,x,y,priority){
-    var key='v'+z+'/'+x+'/'+y;
+  CanvasMap.prototype.tile=function(z,x,y){
+    var self=this,key='v'+z+'/'+x+'/'+y;
     if(this.cache[key]!==undefined){
       if(this.cache[key])this._touchLRU(this.tileOrder,key);
       return this.cache[key];
     }
-    if(this.archive){
-      var queued=this.pending[key];
-      if(queued){
-        if(queued.state==='queued'&&priority!==undefined)queued.priority=priority;
-      }else{
-        var item={key:key,z:z,x:x,y:y,priority:priority===undefined?Infinity:priority,seq:++this._tileFetchSeq,epoch:this._viewEpoch,state:'queued',queuedAt:performance.now(),asked:0};
-        this.pending[key]=item;
-        this._tileFetchQueue.push(item);
-        this._tileReq++;
-      }
+    if(!this.pending[key]&&this.archive){
+      this.pending[key]=true;
+      this._tileReq++;
+      this._fetchQueue.push({z:z,x:x,y:y,key:key,start:function(){
+      var asked=performance.now();
+      // Without DecompressionStream, getZxy still unzips (slower, on this thread).
+      var raw=typeof DecompressionStream!=='undefined'&&typeof self.archive.getZxyRaw==='function';
+      var finished=false;
+      function settle(){if(finished)return;finished=true;self._inFlight--;self._startFetches();}
+      (raw?self.archive.getZxyRaw(z,x,y):self.archive.getZxy(z,x,y)).then(function(t){
+        var fetchCbStart=performance.now();
+        if(!t){self.cache[key]=false;delete self.pending[key];self._tileDone++;if(self._viewKeys&&!self._viewKeys[key])self._tileStale++;perfSpan('fetchCb',fetchCbStart,performance.now());settle();return;}
+        var got=performance.now();
+        decodeTileAsync(t.data,t.compression,function(decoded,decodeMs,workerUsed,decodeError){
+          settle();
+          var decodeDeliveryMs=performance.now()-got;
+          perfStat('tileFetch',got-asked);
+          perfStat(workerUsed?'tileDecodeWorker':'tileDecodeMain',decodeMs);
+          if(workerUsed)perfStat('tileDecodeDelivery',decodeDeliveryMs);
+          self._tileDone++;
+          if(self._viewKeys&&!self._viewKeys[key])self._tileStale++;
+          if(decodeError){
+            console.warn('[Atlas Canvas] tile decode '+key+': '+decodeError.message);
+            self.cache[key]=false;delete self.pending[key];return;
+          }
+          self.cache[key]=decoded;
+          if(decodeMs>SLOW_DRAW_MS)perfLog('SLOWDECODE '+key+' decode='+ms(decodeMs)+'ms thread='+(workerUsed?'worker':'main')+' size='+Math.round(t.data.byteLength/1024)+'KB');
+          self._touchLRU(self.tileOrder,key);
+          delete self.pending[key];
+          if(DEBUG)console.log('[canvas] decoded tile',key,workerUsed?'(worker)':'(main)');
+          // Don't interrupt a live gesture with a full geometry rebuild. The
+          // visible buffer remains a coherent snapshot until the gesture ends.
+          self._tilesPendingRedraw=true;
+          self._scheduleTileRedraw();
+          while(self.tileOrder.length>MAX_DECODED_TILES){
+            var oldKey=self.tileOrder.shift();
+            delete self.cache[oldKey];
+            delete self.pending[oldKey];
+            if(self.tileBitmaps[oldKey]){
+              delete self.tileBitmaps[oldKey];
+              var bi=self.tileBitmapOrder.indexOf(oldKey);
+              if(bi>=0)self.tileBitmapOrder.splice(bi,1);
+            }
+            delete self._symCache[oldKey];
+          }
+        }, self);
+        var dq=Object.keys(tileDecodeJobs).length;
+        if(dq>self._pMaxDecodeQ)self._pMaxDecodeQ=dq;
+        perfSpan('fetchCb',fetchCbStart,performance.now());
+      }).catch(function(e){delete self.pending[key];console.warn('[Atlas Canvas] '+e.message);settle();});
+      }});
     }
     return null;
   };
-  CanvasMap.prototype._pumpTileFetches=function(){
-    if(this._tileFetchPumping)return;
-    this._tileFetchPumping=true;
-    try{
-      // Re-sort queued requests after every camera update: closest visible tiles
-      // are fetched first; requests from superseded views are discarded.
-      this._tileFetchQueue.sort(function(a,b){return a.priority-b.priority||a.seq-b.seq;});
-      while(this._tileFetchActive<this._tileFetchLimit&&this._tileFetchQueue.length){
-        var item=this._tileFetchQueue.shift(),key=item.key;
-        if(this.pending[key]!==item)continue;
-        if(this._viewKeys&&!this._viewKeys[key]){
-          delete this.pending[key];this._tileDone++;this._tileStale++;
-          continue;
-        }
-        item.state='fetching';item.asked=performance.now();
-        perfStat('tileQueueWait',item.asked-item.queuedAt);
-        this._tileFetchActive++;
-        var self=this,controller=null;
-        if(typeof AbortController!=='undefined'){
-          try{controller=new AbortController();}catch(e){controller=null;}
-        }
-        item.controller=controller;
-        var signal=controller&&controller.signal;
-        (function(req,requestSignal){
-          var getFn=(typeof self.archive.getZxyRaw==='function')?self.archive.getZxyRaw:self.archive.getZxy;
-          Promise.resolve(getFn.call(self.archive,req.z,req.x,req.y,requestSignal)).then(function(t){
-            var fetchReady=performance.now();
-            perfStat('tileFetch',fetchReady-req.asked);
-            if(!t){
-              self.cache[req.key]=false;
-              if(self.pending[req.key]===req)delete self.pending[req.key];
-              self._tileDone++;self._tileFetchActive--;
-              if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
-              self._pumpTileFetches();return;
-            }
-            var rawSize=t.data&&t.data.byteLength||0;
-            req.state='decoding';
-            var got=performance.now();
-            decodeTileAsync(t.data,t.compression,function(decoded,decodeMs,workerUsed,decodeError){
-              var decodeDeliveryMs=performance.now()-got;
-              perfStat(workerUsed?'tileDecodeWorker':'tileDecodeMain',decodeMs);
-              if(workerUsed)perfStat('tileDecodeDelivery',decodeDeliveryMs);
-              self._tileDone++;
-              if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
-              if(decodeError){
-                console.warn('[Atlas Canvas] tile decode '+req.key+': '+decodeError.message);
-                self.cache[req.key]=false;
-                if(self.pending[req.key]===req)delete self.pending[req.key];
-                self._tileFetchActive--;
-                self._pumpTileFetches();return;
-              }
-              self.cache[req.key]=decoded;
-              if(decodeMs>SLOW_DRAW_MS)perfLog('SLOWDECODE '+req.key+' decode='+ms(decodeMs)+'ms thread='+(workerUsed?'worker':'main-fallback')+' size='+Math.round(rawSize/1024)+'KB');
-              self._touchLRU(self.tileOrder,req.key);
-              if(self.pending[req.key]===req)delete self.pending[req.key];
-              self._tileFetchActive--;
-              self._tilesPendingRedraw=true;
-              self._scheduleTileRedraw();
-              while(self.tileOrder.length>MAX_DECODED_TILES){
-                var oldKey=self.tileOrder.shift();
-                delete self.cache[oldKey];
-                // Do not delete an active/queued request record; its completion
-                // owns that record and will release its concurrency slot.
-                if(self.tileBitmaps[oldKey]){
-                  delete self.tileBitmaps[oldKey];
-                  var bi=self.tileBitmapOrder.indexOf(oldKey);
-                  if(bi>=0)self.tileBitmapOrder.splice(bi,1);
-                }
-                delete self._symCache[oldKey];
-              }
-              self._pumpTileFetches();
-            },self.archive);
-            var dq=Object.keys(tileDecodeJobs).length;
-            if(dq>self._pMaxDecodeQ)self._pMaxDecodeQ=dq;
-          },function(e){
-            if(self.pending[req.key]===req)delete self.pending[req.key];
-            self._tileDone++;self._tileFetchActive--;
-            if(self._viewKeys&&!self._viewKeys[req.key])self._tileStale++;
-            if(!(e&&e.name==='AbortError'))console.warn('[Atlas Canvas] '+(e&&e.message||e));
-            self._pumpTileFetches();
-          });
-        })(item,signal);
-      }
-    }finally{
-      this._tileFetchPumping=false;
+  // Distance of a tile from the screen centre, in tiles.
+  CanvasMap.prototype._tileDistance=function(z,x,y){
+    var c=worldWithN(this.center,1),n=Math.pow(2,z),dx=x+0.5-c.x*n,dy=y+0.5-c.y*n;
+    return dx*dx+dy*dy;
+  };
+  // At most MAX_TILES_IN_FLIGHT tiles load at once, nearest to the centre first.
+  CanvasMap.prototype._startFetches=function(){
+    var q=this._fetchQueue;
+    while(this._inFlight<MAX_TILES_IN_FLIGHT&&q.length){
+      var best=0,bestD=Infinity;
+      for(var i=0;i<q.length;i++){var d=this._tileDistance(q[i].z,q[i].x,q[i].y);if(d<bestD){bestD=d;best=i;}}
+      var job=q.splice(best,1)[0];
+      this._inFlight++;job.start();
     }
+  };
+  // Forget requests that never started; the next frame asks again if still needed.
+  CanvasMap.prototype._dropQueuedFetches=function(){
+    for(var i=0;i<this._fetchQueue.length;i++){delete this.pending[this._fetchQueue[i].key];this._tileReq--;}
+    this._fetchQueue.length=0;
   };
   CanvasMap.prototype._scheduleTileRedraw=function(){
     var self=this;
@@ -1566,7 +1749,7 @@
         var hasText=typeof text==='string'&&!!text;
         var icon=l.layout['icon-image']?expr(l.layout['icon-image'],f.properties,zoomKey,f.type):null;
         if(!hasText&&!icon)continue;
-        var textLower=hasText?text.trim().toLocaleLowerCase():'';
+        var textLower=hasText?text.trim().toLowerCase():'';
         var iconSize=icon?(Number(expr(l.layout['icon-size'],f.properties,zoomKey,f.type))||1):1;
         var textSize=hasText?(Number(expr(l.layout['text-size'],f.properties,zoomKey,f.type))||11):11;
         if(isDistrict)textSize*=1.3;
@@ -1587,6 +1770,7 @@
           haloColor:p['text-halo-color']||'#fff',
           haloWidth:isDistrict?3.5:2.5,
           icon:icon,
+          iconColor:p['icon-color']||'#000',
           iconSize:iconSize,
           isLine:isLinePlacement,
           isOfflineLayer:isOfflineLayer,
@@ -1598,6 +1782,13 @@
     this._symCache[key]={styleVersion:this._styleVersion,zoomKey:zoomKey,symbols:symbols};
     this._pSymMs+=performance.now()-symStart;
     return symbols;
+  };
+  CanvasMap.prototype._cachedLabelSprite=function(text,textSize,textColor,haloColor,haloWidth,dpr){
+    if(this._labelSpriteDpr!==dpr)return null;
+    var key=textSize+'|'+textColor+'|'+haloColor+'|'+haloWidth+'|'+text;
+    var cached=this._labelSprites[key];
+    if(cached)this._touchLRU(this._labelSpriteOrder,key);
+    return cached||null;
   };
   CanvasMap.prototype._getLabelSprite=function(text,textSize,textColor,haloColor,haloWidth,dpr){
     if(this._labelSpriteDpr!==dpr){
@@ -1637,6 +1828,55 @@
     }
     return entry;
   };
+  // Sprites in sprites.png are SDF (signed distance field) images, like the
+  // ones MapLibre renders in WebGL. Drawing the sheet directly shows the soft
+  // distance field, so icons look hazy. Turn each icon into a crisp, tinted
+  // raster once and cache it. The cached size is fixed, so it stays sharp at
+  // any on-screen icon size and pixel density.
+  CanvasMap.prototype._getCrispIcon=function(iconId,color){
+    if(!this._iconSprites){this._iconSprites={};this._iconOrder=[];}
+    var sprite=this.spriteIndex&&this.spriteIndex[iconId];
+    var img=this.spriteImage;
+    if(!sprite||!img||!img.complete||!img.naturalWidth)return null;
+    var col=color||'#000';
+    var key=iconId+'|'+col;
+    var cached=this._iconSprites[key];
+    if(cached){this._touchLRU(this._iconOrder,key);return cached;}
+    var r=0,g=0,b=0;
+    if(col.charAt(0)==='#'){
+      var hex=col.slice(1);
+      if(hex.length===3){r=parseInt(hex[0]+hex[0],16);g=parseInt(hex[1]+hex[1],16);b=parseInt(hex[2]+hex[2],16);}
+      else if(hex.length>=6){r=parseInt(hex.slice(0,2),16);g=parseInt(hex.slice(2,4),16);b=parseInt(hex.slice(4,6),16);}
+    }else{
+      var m=/rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(col);
+      if(m){r=Number(m[1]);g=Number(m[2]);b=Number(m[3]);}
+    }
+    var SZ=128;
+    var cv=document.createElement('canvas');cv.width=SZ;cv.height=SZ;
+    var ictx=cv.getContext('2d',{willReadFrequently:true});
+    if(!ictx)return null;
+    try{
+      ictx.imageSmoothingEnabled=true;
+      ictx.drawImage(img,sprite.x,sprite.y,sprite.width,sprite.height,0,0,SZ,SZ);
+      if(sprite.sdf!==false){
+        // MapLibre's SDF threshold: alpha 0.75 is the glyph edge.
+        var imgData=ictx.getImageData(0,0,SZ,SZ);
+        var d=imgData.data;
+        var lo=0.66,hi=0.82,span=hi-lo;
+        for(var i=0;i<d.length;i+=4){
+          var a=(d[i+3]/255-lo)/span;
+          if(a<0)a=0;else if(a>1)a=1;
+          d[i]=r;d[i+1]=g;d[i+2]=b;
+          d[i+3]=Math.round(a*a*(3-2*a)*255);
+        }
+        ictx.putImageData(imgData,0,0);
+      }
+    }catch(e){console.warn('[Atlas Canvas] Icon '+iconId+': '+e.message);return null;}
+    this._iconSprites[key]=cv;
+    this._touchLRU(this._iconOrder,key);
+    while(this._iconOrder.length>MAX_ICON_SPRITES){delete this._iconSprites[this._iconOrder.shift()];}
+    return cv;
+  };
   CanvasMap.prototype._drawVectorGeomLayerSet=function(targetCtx,data,z,paintZoom,size,clipMinX,clipMinY,clipMaxX,clipMaxY,usePathCache,job){
     var geomLayers=this._omtGeomLayers;
     var i,j,l,fs,f,p,color,shape,opacity,lineWidth,dash,hadDash;
@@ -1667,14 +1907,12 @@
       var hasStopsDash=dashSpec&&!Array.isArray(dashSpec)&&dashSpec.stops;
       var minFeatPad=isLine?20:4;
       for(j=job&&i===job.i?job.j:0;j<fs.length;j++){
-        // Check at feature granularity. The prior 16-feature polling interval
-        // could overshoot the nominal 10ms budget by hundreds of milliseconds.
-        if(job&&done>0&&performance.now()>=job.deadline){
+        // Out of time: remember where we are. Always make some progress first.
+        if(job&&++done>1&&(done&1)===0&&performance.now()>job.deadline){
           job.i=i;job.j=j;
           targetCtx.restore();
           return false;
         }
-        done++;
         f=fs[j];
         if((isFill&&f.type!==3)||(isLine&&f.type===1)||(isCircle&&f.type!==1))continue;
         if(doCull){
@@ -1748,15 +1986,16 @@
       delete this.tileBitmaps[evictKey];
     }
   };
-  // Builds queued tile images in one bounded slice per animation frame.
-  // A frame can yield after any completed feature; the partial tile remains off-screen.
+  // Builds queued tile images in short slices, off screen. The visible map is
+  // only repainted when a batch is ready, not after every slice.
   CanvasMap.prototype._pumpTiles=function(){
     var self=this;
-    if(this._pumpTimer||(!this._queue.length&&!this._job))return;
-    this._pumpTimer=requestAnimationFrame(function(){
+    if(this._pumpTimer)return;
+    this._pumpTimer=setTimeout(function(){
       self._pumpTimer=0;
-      if(self._interacting||self._inertia||self._pinching){self._tilesPendingRedraw=true;return;}
-      var start=performance.now(),deadline=start+TILE_SLICE_MS,job=self._job;
+      if(self._interacting||self._inertia){self._tilesPendingRedraw=true;return;}
+      var start=performance.now(),job=self._job;
+      // Drop a half-built tile the latest frame no longer asks for.
       if(job&&!self._queue.some(function(q){return q.key===job.key&&q.zoomKey===job.zoomKey&&job.styleVersion===self._styleVersion;}))job=null;
       if(!job){
         var next=self._queue[0];
@@ -1766,19 +2005,23 @@
           var cx=cv.getContext('2d',{alpha:false})||cv.getContext('2d');
           cx.setTransform(bmW/next.size,0,0,bmW/next.size,0,0);
           cx.fillStyle=self._bgColor;cx.fillRect(0,0,next.size,next.size);
-          job={key:next.key,zoomKey:next.zoomKey,z:next.z,size:next.size,data:next.data,canvas:cv,ctx:cx,px:bmW*bmW,styleVersion:self._styleVersion,i:0,j:0,spent:0,slices:0,worst:0,priority:next.priority};
+          job={key:next.key,zoomKey:next.zoomKey,z:next.z,size:next.size,data:next.data,canvas:cv,ctx:cx,px:bmW*bmW,styleVersion:self._styleVersion,i:0,j:0,spent:0,slices:0,worst:0};
         }
       }
       self._job=job;
       if(job){
         self._syncLayerLists();
-        job.deadline=deadline;
-        var finished=self._drawVectorGeomLayerSet(job.ctx,job.data,job.z,job.zoomKey,job.size,undefined,undefined,undefined,undefined,true,job);
+        job.deadline=start+TILE_SLICE_MS;
+        // Labels are collected in a later slice if geometry used up this one.
+        if(!job.drawn)job.drawn=self._drawVectorGeomLayerSet(job.ctx,job.data,job.z,job.zoomKey,job.size,undefined,undefined,undefined,undefined,true,job);
+        var finished=job.drawn&&performance.now()<job.deadline;
+        if(job.drawn&&job.waited)finished=true;
+        job.waited=job.drawn;
+        var symbols=finished&&self._getTileSymbols(job.key,job.data,job.z,job.zoomKey);
         var took=performance.now()-start;
         job.spent+=took;job.slices++;job.worst=Math.max(job.worst,took);
         perfStat('tileSlice',took);
         if(finished){
-          var symbols=self._getTileSymbols(job.key,job.data,job.z,job.zoomKey);
           self.tileBitmaps[job.key]={canvas:job.canvas,ctx:job.ctx,styleVersion:job.styleVersion,zoomKey:job.zoomKey,size:job.size,px:job.px,symbols:symbols,frame:self._frameId};
           self._touchLRU(self.tileBitmapOrder,job.key);
           self._evictTileBitmaps();
@@ -1793,8 +2036,8 @@
         self.render('tiles-ready');
       }
       perfSpan('tileSlice',start,performance.now());
-      if(self._queue.length||self._job)self._pumpTiles();
-    });
+      if(self._queue.length)self._pumpTiles();
+    },0);
   };
   CanvasMap.prototype._ensurePanCanvas=function(w,h,dpr){
     var pw=Math.max(1,Math.round(w*dpr)),ph=Math.max(1,Math.round(h*dpr));
@@ -2080,16 +2323,13 @@
     var yStart=Math.floor((top-margin/scale)/256),yEnd=Math.floor((top+(h+margin)/scale)/256);
     var tileKeys=useDirectVector?[]:null;
     var t0=performance.now(),pMissing=0;
-    this._viewKeys=viewKeys;this._viewEpoch++;
+    this._dropQueuedFetches();
     for(var tx=xStart;tx<=xEnd;tx++)
       for(var ty=yStart;ty<=yEnd;ty++){
         if(tx<0||ty<0||tx>=tileCount||ty>=tileCount)continue;
         var key='v'+z+'/'+tx+'/'+ty;
         viewKeys[key]=1;
-        var tileScreenX=(tx*256-left+128)*scale-halfW;
-        var tileScreenY=(ty*256-top+128)*scale-halfH;
-        var tilePriority=tileScreenX*tileScreenX+tileScreenY*tileScreenY;
-        var tile=this.tile(z,tx,ty,tilePriority);
+        var tile=this.tile(z,tx,ty);
         if(!tile){if(tile===null)pMissing++;continue;}
         if(useDirectVector){
           tileKeys.push(key);
@@ -2102,7 +2342,7 @@
             // During touch/inertia, keep the last cached bitmap as a temporary
             // scaled stand-in and postpone all expensive rasterization until idle.
             if(bm&&bm.styleVersion===this._styleVersion&&performance.now()-this._touchEnded<SHARPEN_AFTER_TOUCH_MS)heldSharpen=true;
-            else if(canRasterizeTiles)wanted.push({key:key,zoomKey:zoomKey,z:z,size:size,data:tile,priority:tilePriority});
+            else if(canRasterizeTiles)wanted.push({key:key,zoomKey:zoomKey,z:z,size:size,data:tile});
             else needsRefinement=true;
           } else {
             this._touchLRU(this.tileBitmapOrder,key);
@@ -2144,6 +2384,7 @@
     // 2. Draw cached tile symbols/labels via crisp DPR label sprites (no per-frame strokeText).
     var spriteReady=this.spriteImage&&this.spriteImage.complete&&this.spriteImage.naturalWidth;
     var spriteIndex=this.spriteIndex;
+    var gesturing=this._pinching||this._interacting||this._inertia;
     var lastFont='',lastFill='';
     for(ti=0;ti<tiles.length;ti++){
       tEntry=tiles[ti];
@@ -2174,12 +2415,18 @@
           if(sprite){
             var sratio=sprite.pixelRatio||1;
             var iw=sprite.width/sratio*sym.iconSize,ih=sprite.height/sratio*sym.iconSize;
-            ctx.drawImage(this.spriteImage,sprite.x,sprite.y,sprite.width,sprite.height,drawX-iw/2,drawY-ih/2,iw,ih);
+            var crisp=self._getCrispIcon(sym.icon,sym.iconColor);
+            if(crisp)ctx.drawImage(crisp,drawX-iw/2,drawY-ih/2,iw,ih);
+            else ctx.drawImage(this.spriteImage,sprite.x,sprite.y,sprite.width,sprite.height,drawX-iw/2,drawY-ih/2,iw,ih);
           }
         }
-        if(sym.text){
-          var lsp=this._getLabelSprite(sym.text,sym.textSize,sym.textColor,sym.haloColor,sym.haloWidth,dpr);
-          ctx.drawImage(lsp.canvas,drawX-lsp.anchorX,drawY-lsp.anchorY,lsp.w,lsp.h);
+        // Keep labels visible while dragging/flinging: use already cached
+        // sprites only, so no new text canvas is built inside a gesture.
+        if(sym.text && !self._pinching){
+          var lsp=gesturing
+            ?this._cachedLabelSprite(sym.text,sym.textSize,sym.textColor,sym.haloColor,sym.haloWidth,dpr)
+            :this._getLabelSprite(sym.text,sym.textSize,sym.textColor,sym.haloColor,sym.haloWidth,dpr);
+          if(lsp)ctx.drawImage(lsp.canvas,drawX-lsp.anchorX,drawY-lsp.anchorY,lsp.w,lsp.h);
         }
       }
     }
@@ -2203,7 +2450,10 @@
       if(gny<gny0)gny0=gny;if(gny>gny1)gny1=gny;
     }
     var geoLayers=this._geoLayers;
-    for(var gi=0;gi<geoLayers.length;gi++){
+      // Skip expensive route/overlay drawing during active pinch/rotate to save CPU
+      if(!this._pinching){
+      if(!self._pinching){
+      for(var gi=0;gi<geoLayers.length;gi++){
       var l=geoLayers[gi];
       var s=self.sources[l.source];
       if(!s||s.type!=='geojson'||!s.data||!self.layerVisible(l))continue;
@@ -2237,21 +2487,31 @@
         var props=f.properties||{},color=expr(p['line-color']||p['circle-color']||p['text-color'],props,zoom,0)||'#2563eb';
         if(g.type==='LineString'&&l.type==='line'){
           var routeLineStart=performance.now();
-          var routePath=cachedRoutePath(g.coordinates,worldN);
+          var routeLine=cachedRoutePath(g.coordinates,worldN);
           var lineW=Number(p['line-width'])||4;
-          var lineDash=!!p['line-dasharray'];
+          var dashSpec=p['line-dasharray'];
+          var lineDash=Array.isArray(dashSpec);
+          var dashPx=null;
+          if(lineDash){
+            // MapLibre dash lengths are multiples of the line width.
+            dashPx=[];
+            for(var dpi=0;dpi<dashSpec.length;dpi++)dashPx.push(Math.max(0.01,Number(dashSpec[dpi])*lineW));
+          }
           var lineOpacity=p['line-opacity']===undefined?1:p['line-opacity'];
-          if(routePath){
-            // Map world-space route vertices to the visible Canvas buffer in a
-            // single affine transform; the Path2D itself survives camera pans.
+          if(routeLine){
+            // Map route-local vertices to the visible Canvas buffer in a single
+            // affine transform; the Path2D itself survives camera pans.
+            var rpOx=routeLine.ox-centerW.x,rpOy=routeLine.oy-centerW.y;
             ctx.save();
             ctx.setTransform(dpr*bco,dpr*bsi,-dpr*bsi,dpr*bco,
-              dpr*(margin+halfW-centerW.x*bco+centerW.y*bsi),
-              dpr*(margin+halfH-centerW.x*bsi-centerW.y*bco));
+              dpr*(margin+halfW+rpOx*bco-rpOy*bsi),
+              dpr*(margin+halfH+rpOx*bsi+rpOy*bco));
             ctx.strokeStyle=color;ctx.lineWidth=lineW;ctx.lineJoin='round';ctx.lineCap='round';
-            if(lineDash)ctx.setLineDash([4,5]);
+            if(lineDash)ctx.setLineDash(dashPx);
             if(lineOpacity!==1)ctx.globalAlpha=lineOpacity;
-            ctx.stroke(routePath);
+            ctx.stroke(routeLine.path);
+            if(lineDash)ctx.setLineDash([]);
+            if(lineOpacity!==1)ctx.globalAlpha=1;
             ctx.restore();
           }else{
             // Compatibility fallback for WebViews without Path2D.
@@ -2266,7 +2526,7 @@
               else if(li===lastIdx||Math.abs(lx-prevLX)+Math.abs(ly-prevLY)>=0.75){ctx.lineTo(lx,ly);prevLX=lx;prevLY=ly;}
             }
             ctx.strokeStyle=color;ctx.lineWidth=lineW;ctx.lineJoin='round';ctx.lineCap='round';
-            if(lineDash)ctx.setLineDash([4,5]);
+            if(lineDash)ctx.setLineDash(dashPx);
             if(lineOpacity!==1)ctx.globalAlpha=lineOpacity;
             ctx.stroke();
             if(lineDash)ctx.setLineDash([]);
@@ -2295,7 +2555,9 @@
                 ctx.save();ctx.translate(ax,ay);ctx.rotate(arrow[2]+br);
                 if(spriteL&&spriteReady){
                   var sr=spriteL.pixelRatio||1,sw=spriteL.width/sr*iconSizeL,sh=spriteL.height/sr*iconSizeL;
-                  ctx.drawImage(self.spriteImage,spriteL.x,spriteL.y,spriteL.width,spriteL.height,-sw/2,-sh/2,sw,sh);
+                  var crispL=self._getCrispIcon(iconId,expr(p['icon-color'],props,zoom,0)||'#000');
+                  if(crispL)ctx.drawImage(crispL,-sw/2,-sh/2,sw,sh);
+                  else ctx.drawImage(self.spriteImage,spriteL.x,spriteL.y,spriteL.width,spriteL.height,-sw/2,-sh/2,sw,sh);
                 }else if(image&&image.data&&image.data.width&&image.data.height){
                   var pixels=image.data;
                   if(!image._atlasCanvas){var cv=document.createElement('canvas');cv.width=pixels.width;cv.height=pixels.height;cv.getContext('2d').putImageData(pixels,0,0);image._atlasCanvas=cv;}
@@ -2330,7 +2592,9 @@
             if(spriteP&&spriteReady){
               var ratio=spriteP.pixelRatio||1,sz=Number(expr(layout['icon-size'],props,zoom,0))||1;
               var iwp=spriteP.width/ratio*sz,ihp=spriteP.height/ratio*sz;
-              ctx.drawImage(self.spriteImage,spriteP.x,spriteP.y,spriteP.width,spriteP.height,q.x-iwp/2,q.y-ihp/2,iwp,ihp);
+              var crispP=self._getCrispIcon(icon,expr(p['icon-color'],props,zoom,0)||'#000');
+              if(crispP)ctx.drawImage(crispP,q.x-iwp/2,q.y-ihp/2,iwp,ihp);
+              else ctx.drawImage(self.spriteImage,spriteP.x,spriteP.y,spriteP.width,spriteP.height,q.x-iwp/2,q.y-ihp/2,iwp,ihp);
             }
             if(imageP){
               var pixelsP=imageP.data;
@@ -2345,22 +2609,27 @@
             }
             var label=expr(layout['text-field'],props,zoom,0);
             if(label){
-              var labelStr=String(label),labelLower=labelStr.trim().toLocaleLowerCase();
+              var labelStr=String(label),labelLower=labelStr.trim().toLowerCase();
               var duplicatePlaceLabel=l.id==='places-labels'&&(
                 isOverlappingPlaceLabel(labelLower,labelStr,q.x,q.y,l.id)||isOverlappingOfflinePlaceLabel(q.x,q.y)
               );
               var traceT=getTraceTarget(labelLower);
               if(traceT)traceNamedPlaceLabel(traceT,labelStr,l.id,q.x,q.y,duplicatePlaceLabel?'suppressed':'drawn',props,layout['text-field']);
               if(!duplicatePlaceLabel){
-                var lbl=self._getLabelSprite(labelStr,11,color,'rgba(0,0,0,0)',0,dpr);
-                // The sprite has 5px of padding before the text.
-                ctx.drawImage(lbl.canvas,q.x,q.y-5-lbl.anchorY,lbl.w,lbl.h);
+                var pointTextSize=Number(expr(layout['text-size'],props,zoom,0))||11;
+                var lbl=gesturing
+                  ?self._cachedLabelSprite(labelStr,pointTextSize,color,'rgba(0,0,0,0)',0,dpr)
+                  :self._getLabelSprite(labelStr,pointTextSize,color,'rgba(0,0,0,0)',0,dpr);
+                // Anchor the text baseline 5px above the point.
+                if(lbl)ctx.drawImage(lbl.canvas,q.x,lbl.anchorY>0?q.y-5-lbl.anchorY:q.y-5,lbl.w,lbl.h);
               }
             }
           }
         }
       }
     }
+  }
+}
     var pOverlays=performance.now();
     function markerProj(pt){return projWorld(worldPtFor(pt,worldN));}
     for(var mi=0;mi<this.markers.length;mi++)this.markers[mi].update(markerProj);
@@ -2374,9 +2643,11 @@
     this._placeLabelDuplicateReportCount=duplicateReportCount;
     this._khalifaTraceCount=khalifaTraceCount;
     this._viewKeys=viewKeys;
-    wanted.sort(function(a,b){return a.priority-b.priority;});
+    this._startFetches();
+    var selfQ=this;
+    wanted.forEach(function(q){var p=q.key.slice(1).split('/');q.dist=selfQ._tileDistance(+p[0],+p[1],+p[2]);});
+    wanted.sort(function(a,b){return a.dist-b.dist;});
     this._queue=wanted;
-    this._pumpTileFetches();
     if(wanted.length)this._pumpTiles();
     if(heldSharpen){
       var selfH=this;
